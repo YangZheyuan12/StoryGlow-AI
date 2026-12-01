@@ -1,0 +1,11 @@
+version: 1
+cases:
+  - id: complete-story-001
+    description: User provides an event, result, and personal feeling in the first message.
+    input: "退休后我开始学跳舞，认识了很多朋友，也越来越有自信。"
+    expected:
+      should_ask: false
+      next_ui_state: review
+      forbidden_claims:
+        - "获得了比赛冠军"
+

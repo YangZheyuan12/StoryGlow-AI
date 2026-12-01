@@ -1,0 +1,17 @@
+{
+  "conversation_id": "c_example",
+  "version": 2,
+  "ui_state": "question",
+  "message": "第一次去上课时，什么画面让您印象最深？",
+  "question": {
+    "slot": "scene",
+    "text": "第一次去上课时，什么画面让您印象最深？"
+  },
+  "story_card": null,
+  "draft": null,
+  "actions": [
+    { "type": "submit", "label": "提交" },
+    { "type": "organize", "label": "整理故事" }
+  ]
+}
+
