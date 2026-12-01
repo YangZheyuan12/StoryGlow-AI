@@ -1,0 +1,19 @@
+# Local document render and QA output
+/.docx_qa_*/
+
+# Microsoft Office temporary files
+~$*.docx
+~$*.pptx
+~$*.xlsx
+
+# Local secrets and environment files
+.env
+.env.*
+!.env.example
+
+# Common generated files
+__pycache__/
+*.py[cod]
+.DS_Store
+Thumbs.db
+
