@@ -1,0 +1,24 @@
+{
+  "conversation_id": "c_example",
+  "version": 7,
+  "ui_state": "complete",
+  "message": "故事已经完成。",
+  "question": null,
+  "story_card": {
+    "title": "退休后的第一支舞",
+    "event": "退休后第一次参加社区舞蹈课。",
+    "action": "跟着老师和同学练习，完整跳完了第一支舞。",
+    "result": "认识了新朋友，也报名参加了下一次课程。",
+    "feeling": "从紧张变得开心，也更有自信。"
+  },
+  "draft": {
+    "content": "退休后的第一次舞蹈课，我从紧张地跟着练习，到完整跳完一支舞。认识了新朋友，也报名了下一次课程。原来开始一件新事，真的会让人更开心、更有自信。",
+    "verification": {
+      "status": "passed",
+      "issues": []
+    }
+  },
+  "actions": [
+    { "type": "restart", "label": "讲述新故事" }
+  ]
+}

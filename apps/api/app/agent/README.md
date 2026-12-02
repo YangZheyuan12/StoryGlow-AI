@@ -19,3 +19,20 @@ policies.py      hard rules that prompts cannot override
 state.py         conversation phases and transitions
 ```
 
+## Current mock mode
+
+Phase 2 uses `MockAgentGateway`, a deterministic implementation of `AgentGateway`. It asks one
+opening question and at most three follow-up questions, builds a story card from the submitted
+answers, and writes a draft only from the confirmed card. It does not require PostgreSQL, Dify, or
+network access.
+
+## Dify mode
+
+`DifyAgentGateway` implements the same interface with four versioned workflows. `DifyClient` uses
+the blocking Workflow API, server-side bearer keys, a configured timeout, and bounded retries.
+Every returned JSON envelope and task payload is validated before the conversation can advance.
+
+Each run starts and finishes a `workflow_runs` record through the recorder interface. Input
+summaries contain only field names and sizes, not the user's story text. A failed request or invalid
+output becomes the retryable public `DIFY_UNAVAILABLE` error and leaves the stored conversation at
+its previous version.

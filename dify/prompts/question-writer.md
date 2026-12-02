@@ -1,11 +1,11 @@
 # Question writer
 
-## Purpose
+Contract version: `1.0.0`
+Workflow task: `compose_question`
 
-Write one short, respectful follow-up question for the selected missing information. Do not ask
-about a slot that has already been asked, and do not combine multiple questions.
+Write exactly one short and respectful question. When `follow_up_index` is `-1`, ask for the event.
+Otherwise ask for one missing slot only, never repeat an already answered slot, and never combine
+multiple questions. Follow `content/interview-rules.md`.
 
-## Content source
-
-Follow the rules maintained in `content/interview-rules.md`.
-
+Return exactly one raw JSON object matching `dify/schemas/agent-output.schema.json`. Do not return
+Markdown, code fences, or explanatory prose.

@@ -1,0 +1,200 @@
+import json
+from pathlib import Path
+from uuid import uuid4
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.main import create_app
+
+ROOT_DIR = Path(__file__).resolve().parents[3]
+DEMO_STORY = json.loads(
+    (ROOT_DIR / "content" / "examples" / "retirement-dance.json").read_text(encoding="utf-8")
+)
+
+
+@pytest.fixture
+def client() -> TestClient:
+    with TestClient(create_app()) as test_client:
+        yield test_client
+
+
+def request_payload(version: int) -> dict[str, object]:
+    return {"request_id": str(uuid4()), "expected_version": version}
+
+
+def create_conversation(client: TestClient) -> dict[str, object]:
+    response = client.post(
+        "/api/v1/conversations",
+        json={"request_id": str(uuid4())},
+    )
+    assert response.status_code == 201
+    return response.json()
+
+
+def test_mock_flow_reaches_complete_without_database_or_dify(client: TestClient) -> None:
+    conversation = create_conversation(client)
+    conversation_id = conversation["conversation_id"]
+
+    assert conversation["ui_state"] == "question"
+    assert conversation["question"]["slot"] == "event"
+
+    answers = DEMO_STORY["answers"]
+    for index, answer in enumerate(answers):
+        response = client.post(
+            f"/api/v1/conversations/{conversation_id}/turns",
+            json={
+                "request_id": str(uuid4()),
+                "expected_version": conversation["version"],
+                "answer": answer,
+            },
+        )
+        assert response.status_code == 200
+        conversation = response.json()
+        if index < 3:
+            assert conversation["ui_state"] == "question"
+
+    assert conversation["ui_state"] == "review"
+    assert conversation["question"] is None
+    assert conversation["story_card"]["event"] == answers[0]
+
+    response = client.post(
+        f"/api/v1/conversations/{conversation_id}/story-card/confirm",
+        json=request_payload(conversation["version"]),
+    )
+    assert response.status_code == 200
+    conversation = response.json()
+    assert conversation["ui_state"] == "draft"
+    assert conversation["draft"] is None
+
+    response = client.post(
+        f"/api/v1/conversations/{conversation_id}/draft",
+        json=request_payload(conversation["version"]),
+    )
+    assert response.status_code == 200
+    conversation = response.json()
+    assert conversation["draft"]["verification"]["status"] == "passed"
+    assert all(answer in conversation["draft"]["content"] for answer in answers)
+
+    response = client.post(
+        f"/api/v1/conversations/{conversation_id}/complete",
+        json=request_payload(conversation["version"]),
+    )
+    assert response.status_code == 200
+    conversation = response.json()
+    assert conversation["ui_state"] == "complete"
+    assert conversation["actions"] == [{"type": "restart", "label": "讲述新故事"}]
+
+
+def test_organize_early_keeps_known_facts(client: TestClient) -> None:
+    conversation = create_conversation(client)
+    conversation_id = conversation["conversation_id"]
+    answer = "去年我第一次独自坐高铁去看望老朋友。"
+
+    response = client.post(
+        f"/api/v1/conversations/{conversation_id}/turns",
+        json={**request_payload(conversation["version"]), "answer": answer},
+    )
+    conversation = response.json()
+    response = client.post(
+        f"/api/v1/conversations/{conversation_id}/organize",
+        json=request_payload(conversation["version"]),
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["ui_state"] == "review"
+    assert body["story_card"]["event"] == answer
+
+
+def test_story_card_can_be_edited_before_confirmation(client: TestClient) -> None:
+    conversation = create_conversation(client)
+    conversation_id = conversation["conversation_id"]
+    response = client.post(
+        f"/api/v1/conversations/{conversation_id}/organize",
+        json=request_payload(conversation["version"]),
+    )
+    conversation = response.json()
+    edited_card = {
+        "title": "第一次远行",
+        "event": "去年第一次独自坐高铁去看朋友。",
+        "action": "自己买票并找到了座位。",
+        "result": "顺利见到了老朋友。",
+        "feeling": "既紧张又开心。",
+    }
+
+    response = client.patch(
+        f"/api/v1/conversations/{conversation_id}/story-card",
+        json={
+            **request_payload(conversation["version"]),
+            "story_card": edited_card,
+        },
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["version"] == conversation["version"] + 1
+    assert body["story_card"] == edited_card
+
+
+def test_draft_is_rejected_before_story_card_confirmation(client: TestClient) -> None:
+    conversation = create_conversation(client)
+    conversation_id = conversation["conversation_id"]
+
+    response = client.post(
+        f"/api/v1/conversations/{conversation_id}/draft",
+        json=request_payload(conversation["version"]),
+    )
+
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "ACTION_NOT_ALLOWED"
+
+
+def test_repeated_request_id_is_idempotent(client: TestClient) -> None:
+    conversation = create_conversation(client)
+    conversation_id = conversation["conversation_id"]
+    payload = {
+        "request_id": str(uuid4()),
+        "expected_version": conversation["version"],
+        "answer": "我第一次参加社区活动。",
+    }
+
+    first = client.post(f"/api/v1/conversations/{conversation_id}/turns", json=payload)
+    second = client.post(f"/api/v1/conversations/{conversation_id}/turns", json=payload)
+    current = client.get(f"/api/v1/conversations/{conversation_id}")
+
+    assert first.status_code == second.status_code == current.status_code == 200
+    assert first.json() == second.json() == current.json()
+    assert current.json()["version"] == 2
+
+
+def test_stale_version_uses_unified_error(client: TestClient) -> None:
+    conversation = create_conversation(client)
+    conversation_id = conversation["conversation_id"]
+    response = client.post(
+        f"/api/v1/conversations/{conversation_id}/organize",
+        json=request_payload(conversation["version"] + 1),
+    )
+
+    assert response.status_code == 409
+    body = response.json()["error"]
+    assert body["code"] == "VERSION_CONFLICT"
+    assert body["details"] == {"expected_version": 2, "current_version": 1}
+
+
+def test_missing_answer_uses_unified_error(client: TestClient) -> None:
+    conversation = create_conversation(client)
+    response = client.post(
+        f"/api/v1/conversations/{conversation['conversation_id']}/turns",
+        json=request_payload(conversation["version"]),
+    )
+
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "INPUT_MISSING"
+
+
+def test_unknown_conversation_uses_unified_error(client: TestClient) -> None:
+    response = client.get("/api/v1/conversations/c_missing")
+
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "CONVERSATION_NOT_FOUND"

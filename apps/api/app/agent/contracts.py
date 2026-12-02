@@ -1,0 +1,79 @@
+from __future__ import annotations
+
+from enum import StrEnum
+from typing import Any, Literal, Self
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from app.schemas import DraftVerification, Question, QuestionSlot, StoryCard
+
+AGENT_WORKFLOW_VERSION = "1.0.0"
+
+
+class WorkflowTask(StrEnum):
+    ANALYZE_TURN = "analyze_turn"
+    COMPOSE_QUESTION = "compose_question"
+    WRITE_DRAFT = "write_draft"
+    VERIFY_DRAFT = "verify_draft"
+
+
+class AgentContractModel(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class AgentOutputError(AgentContractModel):
+    code: str = Field(min_length=1, max_length=100)
+    message: str = Field(min_length=1, max_length=500)
+
+
+class AgentOutputEnvelope(AgentContractModel):
+    schema_version: Literal["1.0.0"]
+    ok: bool
+    task: WorkflowTask
+    data: dict[str, Any]
+    error: AgentOutputError | None
+
+    @model_validator(mode="after")
+    def validate_error_shape(self) -> Self:
+        if self.ok and self.error is not None:
+            raise ValueError("successful output cannot contain an error")
+        if not self.ok and self.error is None:
+            raise ValueError("failed output requires an error")
+        return self
+
+
+class AnalyzeTurnData(AgentContractModel):
+    facts: StoryCard
+    missing_slots: list[QuestionSlot]
+    safety_flag: Literal["safe", "review"]
+
+
+class ComposeQuestionData(AgentContractModel):
+    question: Question
+
+
+class WriteDraftData(AgentContractModel):
+    content: str = Field(min_length=1, max_length=5000)
+
+
+class VerifyDraftData(DraftVerification):
+    pass
+
+
+class DifyRunData(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    id: str | None = None
+    workflow_id: str | None = None
+    status: str
+    outputs: dict[str, Any] = Field(default_factory=dict)
+    error: str | None = None
+    elapsed_time: float | None = None
+
+
+class DifyBlockingResponse(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    task_id: str | None = None
+    workflow_run_id: str | None = None
+    data: DifyRunData

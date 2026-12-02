@@ -1,0 +1,12 @@
+{
+  "error": {
+    "code": "VERSION_CONFLICT",
+    "message": "页面内容已更新，请刷新后重试。",
+    "retryable": false,
+    "request_id": "req-server-123",
+    "details": {
+      "expected_version": 2,
+      "current_version": 3
+    }
+  }
+}

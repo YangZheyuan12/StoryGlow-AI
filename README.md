@@ -21,14 +21,78 @@ StoryGlow AI（拾光故事 AI）是一款面向个人故事整理与分享的�
 - `contracts`：前后端共享的接口说明与示例
 - `docs`：架构、流程和技术决策
 
-## 本地启动 PostgreSQL
+## 新电脑快速启动
 
-```bash
-copy .env.example .env
-docker compose up -d postgres
+前置条件是 Python 3.12 和 Git。只有使用 PostgreSQL 时才需要 Docker Desktop。以下
+PowerShell 命令均从仓库根目录执行。
+
+### 1. 安装后端依赖
+
+```powershell
+Copy-Item .env.example .env
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install --upgrade pip
+.\.venv\Scripts\python.exe -m pip install -e ".\apps\api[dev]"
 ```
 
-后端和前端的具体启动方式分别记录在 `apps/api/README.md` 和 `apps/web/README.md`。
+`.env.example` 不包含密钥。默认的 `memory + mock` 模式不需要 PostgreSQL、Dify
+或网络服务。
+
+### 2. 启动 API
+
+```powershell
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --app-dir apps/api --reload --port 8000
+```
+
+打开 `http://127.0.0.1:8000/docs` 查看 Swagger 接口页。在第二个终端运行固定演示：
+
+```powershell
+.\.venv\Scripts\python.exe apps/api/scripts/demo_mock_flow.py
+```
+
+脚本会校验“创建会话→两次回答→提前整理→修改故事卡→确认→生成短文”。
+
+### 3. 运行验收
+
+```powershell
+Set-Location apps/api
+..\..\.venv\Scripts\python.exe scripts/verify_delivery.py
+..\..\.venv\Scripts\python.exe scripts/export_openapi.py --check
+..\..\.venv\Scripts\python.exe -m ruff check .
+..\..\.venv\Scripts\python.exe -m pytest -q
+```
+
+## 启用 PostgreSQL
+
+确保根目录 `.env` 中的 `POSTGRES_PASSWORD` 与 `DATABASE_URL` 密码一致，并将
+`STORAGE_BACKEND` 改为 `postgres`，然后执行：
+
+```powershell
+docker compose up -d postgres
+Set-Location apps/api
+..\..\.venv\Scripts\python.exe -m alembic upgrade head
+..\..\.venv\Scripts\python.exe -m uvicorn app.main:app --reload --port 8000
+```
+
+## 切换到 Dify
+
+Dify 模式必须同时使用 PostgreSQL。先导入 `dify/workflows` 中的四个 YAML，发布后
+在本地 `.env` 填入四个任务 API Key，再设置：
+
+```dotenv
+STORAGE_BACKEND=postgres
+AGENT_BACKEND=dify
+```
+
+密钥只能保存在本地 `.env` 或部署平台密钥管理中，不得提交。Dify 暂时不可用
+时，将 `AGENT_BACKEND` 改回 `mock` 并重启 API，前端接口不变。
+
+更详细的后端说明位于 `apps/api/README.md`，汇报顺序和故障备案位于
+`docs/demo-runbook.md`，前端边界位于 `apps/web/README.md`。
+
+后端 CI 固定使用 mock Agent 跑完整对话和错误流程，并用临时 PostgreSQL 验证事务与并发
+版本锁，不依赖 Dify 在线状态。所有接口响应都会返回请求 ID；结构化日志只记录请求 ID、
+会话 ID、耗时和错误类型，不记录用户回答或故事正文。
 
 ## 协作方式
 

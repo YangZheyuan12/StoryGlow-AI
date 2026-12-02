@@ -1,0 +1,51 @@
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Literal
+
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+ROOT_DIR = Path(__file__).resolve().parents[4]
+
+
+class Settings(BaseSettings):
+    app_env: str = "development"
+    api_cors_origins: str = "http://localhost:3000"
+    storage_backend: Literal["memory", "postgres"] = "memory"
+    agent_backend: Literal["mock", "dify"] = "mock"
+    database_url: str = (
+        "postgresql+asyncpg://storyglow:change-me-for-non-local-environments"
+        "@localhost:5432/storyglow"
+    )
+    dify_base_url: str = "https://api.dify.ai/v1"
+    dify_api_key: str = ""
+    dify_analyze_turn_api_key: str = ""
+    dify_compose_question_api_key: str = ""
+    dify_write_draft_api_key: str = ""
+    dify_verify_draft_api_key: str = ""
+    dify_workflow_version: str = "1.0.0"
+    dify_timeout_seconds: float = Field(default=20, gt=0, le=120)
+    dify_max_retries: int = Field(default=1, ge=0, le=3)
+    dify_retry_backoff_seconds: float = Field(default=0.25, ge=0, le=10)
+
+    model_config = SettingsConfigDict(
+        env_file=ROOT_DIR / ".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    def dify_task_api_keys(self) -> dict[str, str]:
+        return {
+            "analyze_turn": self.dify_analyze_turn_api_key or self.dify_api_key,
+            "compose_question": self.dify_compose_question_api_key or self.dify_api_key,
+            "write_draft": self.dify_write_draft_api_key or self.dify_api_key,
+            "verify_draft": self.dify_verify_draft_api_key or self.dify_api_key,
+        }
+
+    def cors_origins(self) -> list[str]:
+        return [origin.strip() for origin in self.api_cors_origins.split(",") if origin.strip()]
+
+
+def get_settings() -> Settings:
+    return Settings()

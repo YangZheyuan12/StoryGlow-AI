@@ -31,5 +31,9 @@ chore: update local development config
 - Update `contracts` before changing both frontend and backend behavior.
 - Include screenshots for visible frontend changes.
 - Include test cases for state transitions and Dify output validation.
+- When API routes or schemas change, run `python scripts/export_openapi.py` from `apps/api` and
+  commit the updated `contracts/openapi.json`.
+- Before opening an API pull request, run `ruff check .`, `python scripts/export_openapi.py
+  --check`, and `pytest -q` from `apps/api`. CI repeats these checks with mock Agent mode and a
+  disposable PostgreSQL database.
 - Never commit `.env`, API keys, real names, phone numbers, addresses, or raw private stories.
-

@@ -14,6 +14,7 @@
 # Common generated files
 __pycache__/
 *.py[cod]
+*.egg-info/
 .venv/
 .pytest_cache/
 .ruff_cache/
@@ -31,4 +32,3 @@ Thumbs.db
 # Local database files
 *.sqlite3
 *.db
-

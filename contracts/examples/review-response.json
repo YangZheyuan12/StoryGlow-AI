@@ -1,0 +1,19 @@
+{
+  "conversation_id": "c_example",
+  "version": 4,
+  "ui_state": "review",
+  "message": "请核对故事卡，确认无误后再生成短文。",
+  "question": null,
+  "story_card": {
+    "title": "退休后的第一支舞",
+    "event": "退休后第一次参加舞蹈课。",
+    "action": "跟着老师和同学练习，学会了第一支舞。",
+    "result": "认识了新朋友，也愿意继续学习。",
+    "feeling": "紧张之后感到开心和自信。"
+  },
+  "draft": null,
+  "actions": [
+    { "type": "edit_story_card", "label": "修改故事卡" },
+    { "type": "confirm_story_card", "label": "确认故事卡" }
+  ]
+}

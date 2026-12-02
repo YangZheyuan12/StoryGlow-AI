@@ -1,0 +1,30 @@
+from __future__ import annotations
+
+from typing import Protocol
+
+from app.schemas import Draft, Question, StoryCard
+
+
+class AgentGateway(Protocol):
+    """AI task boundary used by the conversation service.
+
+    The selected implementation can change without changing HTTP routes or response contracts.
+    """
+
+    async def opening_question(self, *, conversation_id: str) -> Question: ...
+
+    async def follow_up_question(
+        self,
+        follow_up_index: int,
+        *,
+        answers: list[str],
+        conversation_id: str,
+    ) -> Question: ...
+
+    async def organize_story(
+        self, answers: list[str], *, conversation_id: str
+    ) -> StoryCard: ...
+
+    async def write_draft(
+        self, story_card: StoryCard, *, conversation_id: str
+    ) -> Draft: ...

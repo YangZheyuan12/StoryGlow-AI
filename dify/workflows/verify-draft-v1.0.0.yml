@@ -1,0 +1,94 @@
+app:
+  description: StoryGlow verify_draft workflow, contract version 1.0.0
+  icon: ✅
+  icon_background: '#F0E8FF'
+  mode: workflow
+  name: StoryGlow Verify Draft v1.0.0
+  use_icon_as_answer_icon: false
+dependencies: []
+kind: app
+version: 0.3.0
+workflow:
+  conversation_variables: []
+  environment_variables: []
+  features:
+    file_upload: {enabled: false}
+    opening_statement: ''
+    retriever_resource: {enabled: false}
+    sensitive_word_avoidance: {enabled: false}
+    speech_to_text: {enabled: false}
+    suggested_questions: []
+    suggested_questions_after_answer: {enabled: false}
+    text_to_speech: {enabled: false, language: '', voice: ''}
+  graph:
+    edges:
+      - {id: start-llm, source: start, sourceHandle: source, target: llm, targetHandle: target, type: custom, data: {sourceType: start, targetType: llm}}
+      - {id: llm-end, source: llm, sourceHandle: source, target: end, targetHandle: target, type: custom, data: {sourceType: llm, targetType: end}}
+    nodes:
+      - data:
+          desc: Compare a draft with the confirmed story card.
+          selected: false
+          title: Start
+          type: start
+          variables:
+            - {label: Story card JSON, max_length: 12000, options: [], required: true, type: paragraph, variable: story_card_json}
+            - {label: Draft, max_length: 12000, options: [], required: true, type: paragraph, variable: draft}
+            - {label: Schema version, max_length: 20, options: [], required: true, type: text-input, variable: schema_version}
+        height: 165
+        id: start
+        position: {x: 80, y: 260}
+        positionAbsolute: {x: 80, y: 260}
+        sourcePosition: right
+        targetPosition: left
+        type: custom
+        width: 260
+      - data:
+          context: {enabled: false, variable_selector: []}
+          desc: Report omissions or unsupported claims; do not rewrite.
+          model:
+            completion_params: {temperature: 0.0}
+            mode: chat
+            name: gpt-4o-mini
+            provider: langgenius/openai/openai
+          prompt_template:
+            - id: verifier-system
+              role: system
+              text: |
+                You are StoryGlow verify_draft v1.0.0. Compare the draft to the confirmed story card.
+                Do not rewrite. Return one raw JSON object, without Markdown or commentary:
+                {"schema_version":"1.0.0","ok":true,"task":"verify_draft",
+                "data":{"status":"passed|needs_revision","issues":[]},"error":null}
+                List every unsupported claim, contradiction, or important omission in issues.
+            - id: verifier-user
+              role: user
+              text: |
+                schema_version={{#start.schema_version#}}
+                story_card_json={{#start.story_card_json#}}
+                draft={{#start.draft#}}
+          selected: false
+          title: Verify Draft
+          type: llm
+          vision: {enabled: false}
+        height: 170
+        id: llm
+        position: {x: 420, y: 260}
+        positionAbsolute: {x: 420, y: 260}
+        sourcePosition: right
+        targetPosition: left
+        type: custom
+        width: 280
+      - data:
+          desc: Fixed JSON envelope consumed by the backend.
+          outputs: [{value_selector: [llm, text], variable: result}]
+          selected: false
+          title: End
+          type: end
+        height: 100
+        id: end
+        position: {x: 780, y: 260}
+        positionAbsolute: {x: 780, y: 260}
+        sourcePosition: right
+        targetPosition: left
+        type: custom
+        width: 240
+    viewport: {x: 0, y: 0, zoom: 1}
