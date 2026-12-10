@@ -14,7 +14,7 @@ StoryGlow AI（拾光故事 AI）是一款面向个人故事整理与分享的�
 
 ## 技术架构
 
-- `apps/web`：Next.js + TypeScript 前端
+- `apps/web`：Vue 3 + Vite 手机网页前端
 - `apps/api`：FastAPI + PostgreSQL 后端及 Agent Harness
 - `dify`：Dify Workflow、提示词和输出格式
 - `content`：内容规则、案例和人工评测材料
@@ -52,7 +52,22 @@ python -m venv .venv
 
 脚本会校验“创建会话→两次回答→提前整理→修改故事卡→确认→生成短文”。
 
-### 3. 运行验收
+### 3. 启动手机网页
+
+另开一个 PowerShell 窗口：
+
+```powershell
+Set-Location apps/web
+Copy-Item .env.example .env.local
+npm.cmd ci
+npm.cmd run dev -- --host 0.0.0.0
+```
+
+电脑浏览器使用终端显示的 Local 地址；同一 Wi-Fi 下的手机使用 Network 地址。开发环境可把
+Network 地址做成二维码扫码打开。手机的 API 请求由 Vite 同源转发到本机 FastAPI，因此只需
+开放网页端口，不必把后端端口暴露到局域网；模型密钥始终留在服务端。
+
+### 4. 运行验收
 
 ```powershell
 Set-Location apps/api

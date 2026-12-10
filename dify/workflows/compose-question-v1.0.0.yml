@@ -32,6 +32,10 @@ workflow:
           type: start
           variables:
             - {label: Answers JSON, max_length: 12000, options: [], required: true, type: paragraph, variable: answers_json}
+            - {label: Answer slots JSON, max_length: 2000, options: [], required: true, type: paragraph, variable: answer_slots_json}
+            - {label: Facts JSON, max_length: 6000, options: [], required: true, type: paragraph, variable: facts_json}
+            - {label: Missing slots JSON, max_length: 1000, options: [], required: true, type: paragraph, variable: missing_slots_json}
+            - {label: Profile JSON, max_length: 2000, options: [], required: true, type: paragraph, variable: profile_json}
             - {label: Follow-up index, max_length: 8, options: [], required: true, type: text-input, variable: follow_up_index}
             - {label: Schema version, max_length: 20, options: [], required: true, type: text-input, variable: schema_version}
         height: 165
@@ -55,16 +59,22 @@ workflow:
               role: system
               text: |
                 You are StoryGlow compose_question v1.0.0. Ask exactly one short respectful question.
-                For index -1 ask for the event. Otherwise ask only one missing slot and never combine questions.
+                For index -1 ask for the event. Otherwise choose exactly one slot from missing_slots_json.
+                Use facts_json and the labelled answer history for context. Never ask for a completed slot
+                and never combine questions. Use profile_json only to make wording respectful.
                 Return one raw JSON object, without Markdown or commentary:
                 {"schema_version":"1.0.0","ok":true,"task":"compose_question",
-                "data":{"question":{"slot":"event|action|result|feeling","text":"..."}},"error":null}
+                "data":{"question":{"slot":"event|scene|action|result|feeling","text":"..."}},"error":null}
             - id: question-user
               role: user
               text: |
                 schema_version={{#start.schema_version#}}
                 follow_up_index={{#start.follow_up_index#}}
                 answers_json={{#start.answers_json#}}
+                answer_slots_json={{#start.answer_slots_json#}}
+                facts_json={{#start.facts_json#}}
+                missing_slots_json={{#start.missing_slots_json#}}
+                profile_json={{#start.profile_json#}}
           selected: false
           title: Compose Question
           type: llm

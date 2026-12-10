@@ -37,7 +37,18 @@ def test_fixed_story_runs_from_creation_through_draft_in_mock_mode() -> None:
         )
         conversation = ConversationResponse.model_validate(response.json())
 
-        for answer in FIXED_STORY["answers"]:
+        answers = FIXED_STORY["answers"]
+        answers_by_slot = {
+            "event": answers[0],
+            "scene": "这件事发生在退休后的社区活动室。",
+            "action": answers[1],
+            "result": answers[2],
+            "feeling": answers[3],
+        }
+        submitted_answers: list[str] = []
+        while conversation.question is not None:
+            answer = answers_by_slot[conversation.question.slot.value]
+            submitted_answers.append(answer)
             response = client.post(
                 f"/api/v1/conversations/{conversation.conversation_id}/turns",
                 json={**_mutation(conversation.version), "answer": answer},
@@ -59,4 +70,4 @@ def test_fixed_story_runs_from_creation_through_draft_in_mock_mode() -> None:
     assert response.status_code == 200
     assert conversation.draft is not None
     assert conversation.draft.verification.status == "passed"
-    assert all(answer in conversation.draft.content for answer in FIXED_STORY["answers"])
+    assert all(answer in conversation.draft.content for answer in submitted_answers)

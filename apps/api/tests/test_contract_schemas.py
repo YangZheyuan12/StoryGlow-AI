@@ -12,6 +12,7 @@ from app.schemas import (
     ErrorResponse,
     GenerateDraftRequest,
     OrganizeConversationRequest,
+    SkipQuestionRequest,
     SubmitTurnRequest,
     UpdateStoryCardRequest,
 )
@@ -40,6 +41,7 @@ def test_request_examples_match_contract() -> None:
     CreateConversationRequest.model_validate(load_example("create-conversation-request.json"))
     SubmitTurnRequest.model_validate(load_example("submit-turn-request.json"))
     OrganizeConversationRequest.model_validate(load_example("organize-request.json"))
+    SkipQuestionRequest.model_validate(load_example("skip-request.json"))
     UpdateStoryCardRequest.model_validate(load_example("update-story-card-request.json"))
     ConfirmStoryCardRequest.model_validate(load_example("confirm-story-card-request.json"))
     GenerateDraftRequest.model_validate(load_example("generate-draft-request.json"))

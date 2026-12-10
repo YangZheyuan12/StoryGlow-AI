@@ -21,11 +21,7 @@ function save() {
 </script>
 
 <template>
-  <div class="heading">
-    <h1>基本信息</h1>
-    <p>拾光故事帮您把自己的经历整理成一篇短文。请提供您的基本信息便于我们更准确地梳理</p>
-  </div>
-  <form class="panel form-panel profile-form" @submit.prevent="save">
+  <form class="card form-panel profile-form" @submit.prevent="save">
     <fieldset>
       <legend>您的年龄段</legend>
       <div class="profile-options">
@@ -45,7 +41,7 @@ function save() {
       </div>
     </fieldset>
     <fieldset>
-      <legend>您的爱好 <span class="muted">（可不选或多选）</span></legend>
+      <legend>您的爱好 <span class="hint-text">（可不选或多选）</span></legend>
       <div class="profile-options">
         <label v-for="hobby in interests" :key="hobby">
           <input v-model="hobbies" type="checkbox" :value="hobby">
@@ -55,11 +51,11 @@ function save() {
     </fieldset>
     <label class="remember-profile">
       <input v-model="remember" type="checkbox">
-      在这台设备上记住
+      在这台设备上记住我的资料
     </label>
-    <div class="buttons">
-      <button v-if="profile" class="outline" type="button" @click="emit('cancel')">取消</button>
-      <button class="primary push" type="submit">{{ profile ? '保存修改' : '开始讲故事' }}</button>
+    <div class="action-row">
+      <button v-if="profile" class="btn btn-ghost" type="button" @click="emit('cancel')">取消修改</button>
+      <button class="btn btn-primary push" type="submit">{{ profile ? '保存资料' : '开始讲故事' }}</button>
     </div>
   </form>
 </template>

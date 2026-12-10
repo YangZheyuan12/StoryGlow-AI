@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import re
+from typing import ClassVar
+
+from app.agent.contracts import AnalyzeTurnData
 from app.agent.policies import MAX_FOLLOW_UP_QUESTIONS
 from app.schemas import (
     Draft,
@@ -7,6 +11,7 @@ from app.schemas import (
     Question,
     QuestionSlot,
     StoryCard,
+    UserProfile,
     VerificationStatus,
 )
 
@@ -14,41 +19,144 @@ from app.schemas import (
 class MockAgentGateway:
     """Deterministic Agent implementation for local development and demos."""
 
-    _follow_ups = (
-        Question(slot=QuestionSlot.ACTION, text="在这段经历里，您当时做了什么？"),
-        Question(slot=QuestionSlot.RESULT, text="这件事后来带来了什么结果或变化？"),
-        Question(slot=QuestionSlot.FEELING, text="回想这段经历，您现在有什么感受？"),
+    _questions: ClassVar[dict[QuestionSlot, str]] = {
+        QuestionSlot.EVENT: "请讲一段您想记录的经历。",
+        QuestionSlot.SCENE: "这件事发生在什么时候、什么地方？",
+        QuestionSlot.ACTION: "在这段经历里，您当时具体做了什么？",
+        QuestionSlot.RESULT: "这件事后来带来了什么结果或变化？",
+        QuestionSlot.FEELING: "回想这段经历，您现在有什么感受？",
+    }
+    _slot_priority = (
+        QuestionSlot.EVENT,
+        QuestionSlot.SCENE,
+        QuestionSlot.ACTION,
+        QuestionSlot.RESULT,
+        QuestionSlot.FEELING,
+    )
+    _scene_pattern = re.compile(
+        r"(去年|今年|那天|当天|早上|上午|中午|下午|晚上|退休后|\d{1,4}年|"
+        r"\d{1,2}月|\d{1,2}日|在.{0,12}(家|社区|医院|学校|公园|车站|公司|店|村|路))"
+    )
+    _action_pattern = re.compile(
+        r"(我|我们).{0,12}(开始|决定|跟着|反复|每天|主动|拿起|联系|照顾|坚持|"
+        r"尝试|报名了|练习|准备|帮助|学习|做了|问了|说了)"
+    )
+    _result_pattern = re.compile(
+        r"(后来|最后|结果|从此|因此|于是|现在|终于|成功|顺利|认识了|学会了|"
+        r"变得|带来了|报名参加了下一次)"
+    )
+    _feeling_pattern = re.compile(
+        r"(觉得|感到|开心|高兴|紧张|感动|自豪|安心|遗憾|难过|害怕|幸福|满足|"
+        r"有信心|更有自信)"
+    )
+    _sensitive_pattern = re.compile(
+        r"(身份证|住址|手机号|电话是|1[3-9]\d{9}|\d{17}[\dXx])"
     )
 
-    async def opening_question(self, *, conversation_id: str) -> Question:
+    async def opening_question(
+        self, *, conversation_id: str, profile: UserProfile | None = None
+    ) -> Question:
         del conversation_id
-        return Question(slot=QuestionSlot.EVENT, text="请讲一段您想记录的经历。")
+        text = self._questions[QuestionSlot.EVENT]
+        if profile and profile.hobbies:
+            text = f"您可以讲一件和“{profile.hobbies[0]}”有关的事，也可以讲别的经历。"
+        return Question(slot=QuestionSlot.EVENT, text=text)
+
+    async def analyze_turn(
+        self,
+        answers: list[str],
+        *,
+        answer_slots: list[str],
+        conversation_id: str,
+        profile: UserProfile | None = None,
+    ) -> AnalyzeTurnData:
+        del conversation_id, profile
+        normalized = [answer.strip() for answer in answers if answer.strip()]
+        normalized_slots = [QuestionSlot(slot) for slot in answer_slots]
+        if len(normalized) != len(normalized_slots):
+            raise ValueError("answers and answer_slots must have the same length")
+
+        by_slot: dict[QuestionSlot, list[str]] = {}
+        for slot, answer in zip(normalized_slots, normalized, strict=True):
+            by_slot.setdefault(slot, []).append(answer)
+
+        event = self._first_for_slot(by_slot, QuestionSlot.EVENT)
+        if event is None and normalized:
+            event = normalized[0]
+        scene = self._first_for_slot(by_slot, QuestionSlot.SCENE)
+        if scene and event and scene not in event:
+            event = f"{event.rstrip('。！？!? ')}。{scene}"
+
+        joined = "\n".join(normalized)
+        action = self._first_for_slot(by_slot, QuestionSlot.ACTION)
+        result = self._first_for_slot(by_slot, QuestionSlot.RESULT)
+        feeling = self._first_for_slot(by_slot, QuestionSlot.FEELING)
+        action = action or self._matching_answer(normalized, self._action_pattern)
+        result = result or self._matching_answer(normalized, self._result_pattern)
+        feeling = feeling or self._matching_answer(normalized, self._feeling_pattern)
+
+        missing_slots: list[QuestionSlot] = []
+        if not normalized:
+            missing_slots.append(QuestionSlot.EVENT)
+        if scene is None and not self._scene_pattern.search(joined):
+            missing_slots.append(QuestionSlot.SCENE)
+        if action is None:
+            missing_slots.append(QuestionSlot.ACTION)
+        if result is None:
+            missing_slots.append(QuestionSlot.RESULT)
+        if feeling is None:
+            missing_slots.append(QuestionSlot.FEELING)
+
+        facts = StoryCard(
+            title=self._make_title(event or "（待补充具体经历）"),
+            event=event or "（待补充具体经历）",
+            action=action,
+            result=result,
+            feeling=feeling,
+        )
+        return AnalyzeTurnData(
+            facts=facts,
+            missing_slots=missing_slots,
+            safety_flag="review" if self._sensitive_pattern.search(joined) else "safe",
+        )
 
     async def follow_up_question(
         self,
         follow_up_index: int,
         *,
         answers: list[str],
+        answer_slots: list[str],
+        analysis: AnalyzeTurnData,
         conversation_id: str,
+        profile: UserProfile | None = None,
     ) -> Question:
-        del answers, conversation_id
+        del answers, answer_slots, profile, conversation_id
         if not 0 <= follow_up_index < MAX_FOLLOW_UP_QUESTIONS:
             raise ValueError("follow_up_index is outside the allowed range")
-        return self._follow_ups[follow_up_index].model_copy(deep=True)
+        if not analysis.missing_slots:
+            raise ValueError("cannot compose a follow-up without a missing slot")
+        slot = min(
+            analysis.missing_slots,
+            key=self._slot_priority.index,
+        )
+        return Question(slot=slot, text=self._questions[slot])
 
     async def organize_story(
         self, answers: list[str], *, conversation_id: str
     ) -> StoryCard:
-        del conversation_id
-        normalized = [answer.strip() for answer in answers if answer.strip()]
-        event = normalized[0] if normalized else "（待补充具体经历）"
-        return StoryCard(
-            title=self._make_title(event),
-            event=event,
-            action=self._answer_at(normalized, 1),
-            result=self._answer_at(normalized, 2),
-            feeling=self._answer_at(normalized, 3),
+        fallback_slots = [
+            QuestionSlot.EVENT,
+            QuestionSlot.ACTION,
+            QuestionSlot.RESULT,
+            QuestionSlot.FEELING,
+        ][: len(answers)]
+        analysis = await self.analyze_turn(
+            answers,
+            answer_slots=[slot.value for slot in fallback_slots],
+            profile=None,
+            conversation_id=conversation_id,
         )
+        return analysis.facts
 
     async def write_draft(
         self, story_card: StoryCard, *, conversation_id: str
@@ -67,8 +175,15 @@ class MockAgentGateway:
         )
 
     @staticmethod
-    def _answer_at(answers: list[str], index: int) -> str | None:
-        return answers[index] if index < len(answers) else None
+    def _first_for_slot(
+        by_slot: dict[QuestionSlot, list[str]], slot: QuestionSlot
+    ) -> str | None:
+        values = by_slot.get(slot)
+        return values[0] if values else None
+
+    @staticmethod
+    def _matching_answer(answers: list[str], pattern: re.Pattern[str]) -> str | None:
+        return next((answer for answer in answers if pattern.search(answer)), None)
 
     @staticmethod
     def _make_title(event: str) -> str:

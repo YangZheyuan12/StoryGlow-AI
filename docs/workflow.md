@@ -5,7 +5,7 @@ returned `actions`; it must not infer a state transition from a Dify response.
 
 | State | User-facing meaning | Allowed actions |
 | --- | --- | --- |
-| `question` | Tell and complete the story | `submit`, `organize` |
+| `question` | Tell and complete the story | `submit`, `skip`, `organize` |
 | `review` | Review or edit the story card | `edit_story_card`, `confirm_story_card` |
 | `draft` | Generate or review the draft | `generate_draft`, `regenerate`, `finish` |
 | `complete` | The story is complete | `restart` |
@@ -15,7 +15,8 @@ returned `actions`; it must not infer a state transition from a Dify response.
 | Current state | Trigger | Next state |
 | --- | --- | --- |
 | `question` | More information is needed and fewer than three follow-ups were asked | `question` |
-| `question` | Information is sufficient, three follow-ups were asked, or the user organizes early | `review` |
+| `question` | User skips a slot and another unskipped slot is missing | `question` |
+| `question` | No information slots are missing, safety review is needed, three follow-ups were asked, or the user organizes early | `review` |
 | `review` | Edit the story card | `review` with a new data version |
 | `review` | Confirm the story card | `draft` |
 | `draft` | Generate or regenerate from the latest confirmed card | `draft` |
@@ -25,6 +26,10 @@ returned `actions`; it must not infer a state transition from a Dify response.
 ## Hard rules
 
 - Ask at most three follow-up questions and return only one question at a time.
+- Analyze the complete labelled answer history before choosing the next state.
+- A generated follow-up must target one of the slots reported missing by `analyze_turn`.
+- A skipped slot is recorded separately and must not be fabricated into the story card or asked again.
+- The server persists the guide/user transcript; the frontend restores it instead of rebuilding context locally.
 - Never ask another question after the third follow-up or after the conversation is complete.
 - Never generate a draft before the story card has been confirmed.
 - Generate a draft only from the latest confirmed story-card version.

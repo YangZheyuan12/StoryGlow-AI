@@ -1,34 +1,250 @@
 import { createMockConversation, getMockConversation, interactMock } from './mock.js'
+import { createId } from './ids.js'
+import { clearSession, deviceId, readToken, saveSession, saveUser } from './auth.js'
 
-const base = import.meta.env.VITE_API_BASE_URL?.trim().replace(/\/$/, '')
+const env = import.meta.env ?? {}
+const base = env.VITE_API_BASE_URL?.trim().replace(/\/$/, '')
+// 默认按后端实际导出的 openapi.json 对接；设为 legacy 时按立项 docx 的草案契约对接。
+const contract = env.VITE_API_CONTRACT?.trim().toLowerCase() === 'legacy' ? 'legacy' : 'openapi'
 export const usingMock = !base
+export const apiContract = contract
 const path = '/api/v1/conversations'
 
-async function request(url, method = 'GET', body) {
+const timeouts = {
+  default: 45000,
+  generate_draft: 90000,
+  regenerate: 90000,
+}
+
+function authHeaders() {
+  const token = readToken()
+  return { 'X-Device-Id': deviceId(), ...(token ? { Authorization: `Bearer ${token}` } : {}) }
+}
+
+// Shared transport for every endpoint; `requireConversation` keeps the conversation
+// response check separate from account and community payloads.
+async function send(url, method, body, timeout, requireConversation = false) {
+  const headers = { ...authHeaders(), ...(body ? { 'Content-Type': 'application/json' } : {}) }
+  if (body?.request_id) headers['X-Request-ID'] = body.request_id
   const response = await fetch(`${base}${url}`, {
     method,
-    headers: body ? { 'Content-Type': 'application/json' } : undefined,
+    headers,
     body: body ? JSON.stringify(body) : undefined,
-    signal: AbortSignal.timeout(30000),
+    signal: AbortSignal.timeout(timeout),
   })
   const data = await response.json().catch(() => null)
   if (!response.ok) {
-    throw Object.assign(new Error(data?.message || data?.error?.message || '暂时连接不上，请稍后再试。'), { status: response.status })
+    const detail = data?.error
+    if (response.status === 401 && detail?.code === 'UNAUTHORIZED') clearSession()
+    throw Object.assign(
+      new Error(detail?.message || data?.message || '暂时连接不上，请稍后再试。'),
+      {
+        status: response.status,
+        code: detail?.code,
+        retryable: Boolean(detail?.retryable),
+        requestId: response.headers.get('X-Request-ID') || detail?.request_id,
+      },
+    )
   }
-  if (!data?.ui_state) throw new Error('暂时无法读取对话，请重试。')
+  if (requireConversation && !data?.ui_state) throw new Error('暂时无法读取对话，请重试。')
   return data
 }
 
-export async function createConversation(clientId, profile) {
-  return usingMock ? createMockConversation(profile) : request(path, 'POST', { client_id: clientId })
+function request(url, method = 'GET', body, timeout = timeouts.default) {
+  return send(url, method, body, timeout, true)
+}
+
+function accountRequest(url, method = 'GET', body, timeout = timeouts.default) {
+  return send(url, method, body, timeout)
+}
+
+// docx 草案：/interactions 统一端点 + 旧字段/旧状态名 → 归一化为 openapi 的 ConversationResponse
+function normalizeLegacy(data) {
+  const uiState = { end: 'complete', error: 'question' }[data.ui_state] || data.ui_state
+  const raw = data.story_card
+  const legacyActions = {
+    edit_card: 'edit_story_card',
+    confirm_card: 'confirm_story_card',
+  }
+  const actions = (data.actions || []).map(action =>
+    typeof action === 'string'
+      ? { type: legacyActions[action] || action, label: action }
+      : action,
+  )
+  const storyCard = raw
+    ? {
+        title: raw.title || String(raw.event || '我的故事').slice(0, 40),
+        event: raw.event || '',
+        action: raw.action || (raw.details || []).join('；') || null,
+        result: raw.result || null,
+        feeling: raw.feeling || (raw.feelings || []).join('；') || null,
+      }
+    : null
+  return {
+    conversation_id: data.conversation_id,
+    version: data.version,
+    ui_state: uiState,
+    message: data.message || '',
+    question: data.question || null,
+    story_card: storyCard,
+    draft: data.draft || null,
+    messages: data.messages || [],
+    actions,
+  }
+}
+
+const legacyCommand = {
+  edit_story_card: 'edit_card',
+  confirm_story_card: 'confirm_card',
+  generate_draft: 'confirm_card',
+}
+
+export async function createConversation(_clientId, profile) {
+  if (usingMock) return createMockConversation(profile)
+  if (contract === 'legacy') {
+    const data = await request(path, 'POST', { client_id: _clientId })
+    return normalizeLegacy(data)
+  }
+  return request(path, 'POST', { request_id: createId(), profile: profile || null })
 }
 
 export async function getConversation(id) {
-  return usingMock ? getMockConversation(id) : request(`${path}/${encodeURIComponent(id)}`)
+  if (usingMock) return getMockConversation(id)
+  const data = await request(`${path}/${encodeURIComponent(id)}`)
+  return contract === 'legacy' ? normalizeLegacy(data) : data
+}
+
+function mutationBody(input) {
+  return {
+    request_id: input.request_id,
+    expected_version: input.version,
+  }
 }
 
 export async function interact(id, input) {
-  return usingMock
-    ? interactMock(id, input)
-    : request(`${path}/${encodeURIComponent(id)}/interactions`, 'POST', input)
+  if (usingMock) return interactMock(id, input)
+
+  if (contract === 'legacy') {
+    const body = {
+      request_id: input.request_id,
+      version: input.version,
+      input_type: input.input_type,
+      content: input.content ?? null,
+      command: input.command ? (legacyCommand[input.command] || input.command) : null,
+      payload: input.payload ?? null,
+    }
+    const data = await request(
+      `${path}/${encodeURIComponent(id)}/interactions`,
+      'POST',
+      body,
+      timeouts[input.command] || timeouts.default,
+    )
+    return normalizeLegacy(data)
+  }
+
+  const conversationPath = `${path}/${encodeURIComponent(id)}`
+  const body = mutationBody(input)
+  if (input.input_type === 'text') {
+    return request(`${conversationPath}/turns`, 'POST', { ...body, answer: input.content })
+  }
+
+  switch (input.command) {
+    case 'skip':
+      return request(`${conversationPath}/skip`, 'POST', body)
+    case 'organize':
+      return request(`${conversationPath}/organize`, 'POST', body)
+    case 'edit_story_card':
+      return request(
+        `${conversationPath}/story-card`,
+        'PATCH',
+        { ...body, story_card: input.payload?.story_card },
+      )
+    case 'confirm_story_card':
+      return request(`${conversationPath}/story-card/confirm`, 'POST', body)
+    case 'generate_draft':
+    case 'regenerate':
+      return request(
+        `${conversationPath}/draft`,
+        'POST',
+        body,
+        timeouts[input.command],
+      )
+    case 'finish':
+      return request(`${conversationPath}/complete`, 'POST', body)
+    default:
+      throw Object.assign(new Error('当前操作暂不受支持，请刷新后重试。'), { status: 409 })
+  }
+}
+
+// --- account, library and community ------------------------------------------------------
+
+export async function register(payload) {
+  const session = await accountRequest('/api/v1/auth/register', 'POST', payload)
+  saveSession(session)
+  return session
+}
+
+export async function login(payload) {
+  const session = await accountRequest('/api/v1/auth/login', 'POST', payload)
+  saveSession(session)
+  return session
+}
+
+export async function logout() {
+  try {
+    if (readToken()) await accountRequest('/api/v1/auth/logout', 'POST')
+  } finally {
+    clearSession()
+  }
+}
+
+export async function fetchMe() {
+  const user = await accountRequest('/api/v1/me')
+  saveUser(user)
+  return user
+}
+
+export async function updateMe(payload) {
+  const user = await accountRequest('/api/v1/me', 'PATCH', payload)
+  saveUser(user)
+  return user
+}
+
+export async function listMyConversations() {
+  if (usingMock) return { items: [] }
+  return accountRequest('/api/v1/me/conversations')
+}
+
+export async function listCommunityStories(offset = 0, limit = 20) {
+  if (usingMock) return { items: [], next_offset: null }
+  return accountRequest(`/api/v1/community/stories?limit=${limit}&offset=${offset}`)
+}
+
+export async function publishStory(conversationId) {
+  return accountRequest(
+    `/api/v1/conversations/${encodeURIComponent(conversationId)}/publish`,
+    'POST',
+  )
+}
+
+export async function unpublishStory(conversationId) {
+  return accountRequest(
+    `/api/v1/conversations/${encodeURIComponent(conversationId)}/publish`,
+    'DELETE',
+  )
+}
+
+export async function fetchQuota() {
+  if (usingMock) return null
+  return accountRequest('/api/v1/me/quota')
+}
+
+export async function exportMyData() {
+  return accountRequest('/api/v1/me/export')
+}
+
+export async function deleteAccount(password) {
+  // Only a successful deletion ends the session; a wrong password must keep the user signed in.
+  await accountRequest('/api/v1/me/delete', 'POST', { password })
+  clearSession()
 }

@@ -9,6 +9,7 @@ EXPECTED_OPERATIONS = {
     ("/api/v1/conversations", "post"): "createConversation",
     ("/api/v1/conversations/{conversation_id}", "get"): "getConversation",
     ("/api/v1/conversations/{conversation_id}/turns", "post"): "submitConversationTurn",
+    ("/api/v1/conversations/{conversation_id}/skip", "post"): "skipConversationQuestion",
     ("/api/v1/conversations/{conversation_id}/organize", "post"): "organizeConversation",
     ("/api/v1/conversations/{conversation_id}/story-card", "patch"): "updateStoryCard",
     (

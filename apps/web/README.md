@@ -4,15 +4,16 @@
 
 ## 本地启动
 
-在仓库根目录执行：
+先在仓库根目录启动 FastAPI，再打开一个终端执行：
 
 ```powershell
 cd apps/web
+Copy-Item .env.example .env.local
 npm.cmd ci
-npm.cmd run dev
+npm.cmd run dev -- --host 0.0.0.0
 ```
 
-打开终端显示的 Local 地址。运行 `node --test` 检查模拟对话流程，运行 `npm.cmd run build` 生成 `dist/`。
+电脑使用终端显示的 Local 地址，同一 Wi-Fi 下的手机使用 Network 地址。把 Network 地址生成二维码即可在手机扫码访问。开发服务器会把 `/backend` 请求同源转发到本机 `127.0.0.1:8000`，手机不需要直接访问后端端口。运行 `node --test tests/mock.test.js` 检查模拟对话流程，运行 `npm.cmd run build` 生成 `dist/`。
 
 ## 模拟流程
 
@@ -20,7 +21,32 @@ npm.cmd run dev
 
 ## 后端联调
 
-- `.env.example` 是配置模板。启用联调环境时，将它复制为 `.env.local`，填写 `VITE_API_BASE_URL` 后重启 Vite。浏览器可以读取这个地址，Dify 和模型密钥保存在服务端。
-- 真实 API 以仓库的 [OpenAPI 契约](../../contracts/openapi.json) 为准。原型的接口模块目前使用统一的 `/interactions` 路径和 `end` 状态。团队 API 按操作提供独立路由，完成状态为 `complete`，错误通过 `ErrorResponse` 返回。接入前需适配接口模块和页面状态。
-- 联调时确认追问响应里的当前故事卡，以及编辑、确认和生成短文的调用顺序。基本资料上传、账号和跨设备保存留待后续对接。
+- `.env.example` 是配置模板。复制为 `.env.local` 后，网页通过 `/backend` 同源代理连接本机 FastAPI；清空 `VITE_API_BASE_URL` 则回到浏览器 Mock。后端地址可通过 `STORYGLOW_API_TARGET` 调整，修改配置后需要重启 Vite。
+- 接口模块已经按仓库的 [OpenAPI 契约](../../contracts/openapi.json) 适配创建会话、回答、提前整理、修改/确认故事卡、生成/重新生成短文和完成故事等独立路由。
+- 创建会话会把年龄段、性别和爱好发送给后端；后端返回的 `messages` 是对话记录的唯一来源。
+- 当前会话 ID 保存在浏览器 `sessionStorage`，刷新页面会通过 GET 接口恢复消息和状态。
+- 「跳过这题」调用后端 `/skip` 状态迁移，不再伪造成一条用户回答。
+- 页面使用后端的 `question`、`review`、`draft`、`complete` 状态，写操作携带请求 ID 和版本号；遇到版本冲突时会读取最新状态，临时网络错误允许保留内容后重试。
+- 基本资料目前仅用于浏览器端体验，不上传服务端；账号、跨设备保存及用户授权留待真实测试阶段。
+- 浏览器可以读取 API 地址，但 Dify 和模型密钥只能保存在 FastAPI 服务端，不能写入任何 `VITE_` 环境变量。
+
+生产部署时也建议保持同源：让托管平台或反向代理把 `/backend/*` 转发到 FastAPI，并移除 `/backend` 前缀。这样二维码始终只有一个 HTTPS 网页地址。
 - 提交时保留 `.env.example` 和 `.gitignore`。本机配置 `.env.local`、依赖目录 `node_modules/` 和构建产物 `dist/` 放在本地。
+
+## 通过 NATAPP 对外演示
+
+- 隧道只映射前端端口（dev 为 5173，preview 为 4173），不要映射后端 8000。
+- 域名不是 `*.natappfree.cc` 时，在 `.env.local` 设置 `STORYGLOW_ALLOWED_HOSTS=your.domain.com`（逗号分隔）。
+- 长时间演示建议使用构建产物：`npm.cmd run build` 后执行 `npm.cmd run preview -- --host 0.0.0.0`。
+- 后端须同时运行，且 `APP_ENV` 非 development 时 `/docs` 默认关闭。
+
+## 测试
+
+```powershell
+npm.cmd test            # 单元测试（Mock 数据）
+npm.cmd run test:e2e    # 端到端：自动启动隔离的内存后端 + 构建后的前端，用本机 Edge 驱动
+```
+
+端到端覆盖：登录墙与错误提示、注册并发布故事、另一账号在社区看到它、刷新后数据保留、
+导出 JSON、密码错误不注销、密码正确后永久删除。不会触碰开发数据库。
+没有 Edge 时设置 `E2E_CHANNEL=chromium` 并执行 `npx playwright install chromium`。

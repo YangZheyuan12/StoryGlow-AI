@@ -1,11 +1,20 @@
 from __future__ import annotations
 
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.models import ConversationModel, InteractionModel
-from app.schemas import ConversationResponse, Draft, Question, StoryCard, UIState
+from app.models import ConversationModel, InteractionModel, WorkflowRunModel
+from app.schemas import (
+    ConversationMessage,
+    ConversationResponse,
+    Draft,
+    Question,
+    QuestionSlot,
+    StoryCard,
+    UIState,
+    UserProfile,
+)
 from app.services.entities import Conversation, InteractionRecord
 from app.services.repositories import ConcurrentUpdateError, DuplicateRequestResult
 
@@ -67,18 +76,43 @@ class PostgresConversationRepository:
 
             session.add(self._interaction_model(interaction))
 
+    async def list_for_user(self, user_id: str) -> list[Conversation]:
+        async with self._session_factory() as session:
+            models = await session.scalars(
+                select(ConversationModel)
+                .where(ConversationModel.user_id == user_id)
+                .order_by(ConversationModel.updated_at.desc())
+            )
+            return [self._to_entity(model) for model in models]
+
+    async def delete_for_user(self, user_id: str) -> None:
+        async with self._session_factory() as session, session.begin():
+            owned = select(ConversationModel.id).where(ConversationModel.user_id == user_id)
+            # Workflow runs keep a nullable link, so remove them explicitly instead of orphaning.
+            await session.execute(
+                delete(WorkflowRunModel).where(WorkflowRunModel.conversation_id.in_(owned))
+            )
+            await session.execute(
+                delete(ConversationModel).where(ConversationModel.user_id == user_id)
+            )
+
     @staticmethod
     def _conversation_values(
         conversation: Conversation, *, include_identity: bool = True
     ) -> dict[str, object]:
         values: dict[str, object] = {
             "creation_request_id": conversation.creation_request_id,
+            "user_id": conversation.user_id,
             "version": conversation.version,
             "ui_state": conversation.ui_state.value,
             "message": conversation.message,
             "current_question": PostgresConversationRepository._dump(conversation.current_question),
+            "profile": PostgresConversationRepository._dump(conversation.profile),
             "follow_up_count": conversation.follow_up_count,
             "answers": list(conversation.answers),
+            "answer_slots": [slot.value for slot in conversation.answer_slots],
+            "skipped_slots": [slot.value for slot in conversation.skipped_slots],
+            "messages": [message.model_dump(mode="json") for message in conversation.messages],
             "story_card": PostgresConversationRepository._dump(conversation.story_card),
             "confirmed_story_card": PostgresConversationRepository._dump(
                 conversation.confirmed_story_card
@@ -116,6 +150,9 @@ class PostgresConversationRepository:
         return Conversation(
             conversation_id=model.id,
             creation_request_id=model.creation_request_id,
+            user_id=model.user_id,
+            created_at=model.created_at,
+            updated_at=model.updated_at,
             version=model.version,
             ui_state=UIState(model.ui_state),
             message=model.message,
@@ -124,8 +161,17 @@ class PostgresConversationRepository:
                 if model.current_question is not None
                 else None
             ),
+            profile=(
+                UserProfile.model_validate(model.profile) if model.profile is not None else None
+            ),
             follow_up_count=model.follow_up_count,
             answers=list(model.answers or []),
+            answer_slots=[QuestionSlot(slot) for slot in (model.answer_slots or [])],
+            skipped_slots=[QuestionSlot(slot) for slot in (model.skipped_slots or [])],
+            messages=[
+                ConversationMessage.model_validate(message)
+                for message in (model.messages or [])
+            ],
             story_card=(
                 StoryCard.model_validate(model.story_card) if model.story_card is not None else None
             ),

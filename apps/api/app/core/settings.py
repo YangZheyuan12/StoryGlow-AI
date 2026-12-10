@@ -11,12 +11,21 @@ ROOT_DIR = Path(__file__).resolve().parents[4]
 
 class Settings(BaseSettings):
     app_env: str = "development"
-    api_cors_origins: str = "http://localhost:3000"
+    api_cors_origins: str = (
+        "http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000"
+    )
+    api_docs_enabled: bool | None = None
+    # Conversation routes require a logged-in user. Disable only for local mock demos.
+    auth_required: bool = True
+    # When non-empty, registration must supply this invite code (internal testing).
+    registration_invite_code: str = ""
+    # Free draft generations per device and per account; 0 disables the limit.
+    free_generations_per_device: int = Field(default=1, ge=0, le=1000)
     storage_backend: Literal["memory", "postgres"] = "memory"
     agent_backend: Literal["mock", "dify"] = "mock"
     database_url: str = (
         "postgresql+asyncpg://storyglow:change-me-for-non-local-environments"
-        "@localhost:5432/storyglow"
+        "@127.0.0.1:5432/storyglow"
     )
     dify_base_url: str = "https://api.dify.ai/v1"
     dify_api_key: str = ""
@@ -42,6 +51,12 @@ class Settings(BaseSettings):
             "write_draft": self.dify_write_draft_api_key or self.dify_api_key,
             "verify_draft": self.dify_verify_draft_api_key or self.dify_api_key,
         }
+
+    def docs_enabled(self) -> bool:
+        """Swagger/ReDoc/openapi.json default to on only in development."""
+        if self.api_docs_enabled is not None:
+            return self.api_docs_enabled
+        return self.app_env == "development"
 
     def cors_origins(self) -> list[str]:
         return [origin.strip() for origin in self.api_cors_origins.split(",") if origin.strip()]

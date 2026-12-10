@@ -14,7 +14,7 @@ from app.db import (
     create_session_factory,
 )
 from app.models import ConversationModel, InteractionModel
-from app.schemas import ConversationResponse, ErrorCode, Question, StoryCard
+from app.schemas import ConversationResponse, ErrorCode, Question, StoryCard, UserProfile
 from app.services.conversation import ConversationService
 from app.services.errors import DomainError
 
@@ -41,7 +41,10 @@ class BarrierAgent(MockAgentGateway):
         follow_up_index: int,
         *,
         answers: list[str],
+        answer_slots: list[str],
+        analysis,
         conversation_id: str,
+        profile=None,
     ) -> Question:
         self.calls += 1
         if self.calls == 2:
@@ -50,7 +53,10 @@ class BarrierAgent(MockAgentGateway):
         return await super().follow_up_question(
             follow_up_index,
             answers=answers,
+            answer_slots=answer_slots,
+            analysis=analysis,
             conversation_id=conversation_id,
+            profile=profile,
         )
 
 
@@ -65,7 +71,8 @@ async def test_restart_restores_latest_confirmed_story_card() -> None:
         first_service = ConversationService(
             PostgresConversationRepository(session_factory), MockAgentGateway()
         )
-        conversation = await first_service.create(creation_request_id)
+        profile = UserProfile(ageRange="55-64", gender="女", hobbies=["跳舞", "旅行"])
+        conversation = await first_service.create(creation_request_id, profile)
         conversation_id = conversation.conversation_id
 
         duplicate_create_service = ConversationService(
@@ -74,6 +81,12 @@ async def test_restart_restores_latest_confirmed_story_card() -> None:
         duplicate = await duplicate_create_service.create(creation_request_id)
         assert duplicate.conversation_id == conversation_id
 
+        conversation = await first_service.submit_turn(
+            conversation_id,
+            request_id=uuid4(),
+            expected_version=conversation.version,
+            answer="退休后，我第一次参加了社区舞蹈队。",
+        )
         conversation = await first_service.organize(
             conversation_id,
             request_id=uuid4(),
@@ -107,17 +120,28 @@ async def test_restart_restores_latest_confirmed_story_card() -> None:
             request_id=uuid4(),
             expected_version=restored.version,
         )
+        second_restarted_service = ConversationService(
+            PostgresConversationRepository(session_factory), MockAgentGateway()
+        )
+        restored_after_draft = await second_restarted_service.get(conversation_id)
 
+        stored = await PostgresConversationRepository(session_factory).get(conversation_id)
+        assert stored is not None
+        assert stored.profile == profile
+        assert [message.text for message in restored.messages if message.role == "user"] == [
+            "退休后，我第一次参加了社区舞蹈队。"
+        ]
         assert restored.story_card == latest_card
         assert generated.draft is not None
         assert latest_card.event in generated.draft.content
+        assert restored_after_draft.draft == generated.draft
         async with session_factory() as session:
             interaction_count = await session.scalar(
                 select(func.count())
                 .select_from(InteractionModel)
                 .where(InteractionModel.conversation_id == conversation_id)
             )
-        assert interaction_count == 5
+        assert interaction_count == 6
     finally:
         if conversation_id is not None:
             async with session_factory() as session, session.begin():

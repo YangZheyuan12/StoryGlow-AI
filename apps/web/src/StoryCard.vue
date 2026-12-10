@@ -7,17 +7,19 @@ defineProps({
 
 <template>
   <template v-if="card && editable">
+    <label>故事标题 <input v-model="card.title" required></label>
     <label>发生的事 <textarea v-model="card.event" rows="2" required /></label>
-    <label>记得的细节 <textarea v-model="card.details" rows="3" /></label>
+    <label>经过和细节 <textarea v-model="card.action" rows="3" /></label>
     <label>后来怎么样 <textarea v-model="card.result" rows="2" /></label>
-    <label>当时的感受 <textarea v-model="card.feelings" rows="2" /></label>
+    <label>当时的感受 <textarea v-model="card.feeling" rows="2" /></label>
   </template>
   <dl v-else-if="card" class="facts">
     <template v-for="[label, value] in [
+      ['故事标题', card.title],
       ['发生的事', card.event],
-      ['记得的细节', card.details?.join('；')],
+      ['经过和细节', card.action],
       ['后来怎么样', card.result],
-      ['当时的感受', card.feelings?.join('；')],
+      ['当时的感受', card.feeling],
     ]" :key="label">
       <dt v-if="value">{{ label }}</dt>
       <dd v-if="value">{{ value }}</dd>

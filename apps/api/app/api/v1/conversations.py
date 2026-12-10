@@ -2,7 +2,13 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Request, status
 
-from app.api.dependencies import get_conversation_service
+from app.api.dependencies import (
+    DeviceHeader,
+    OwnedConversation,
+    conversation_user,
+    get_conversation_service,
+    get_quota_service,
+)
 from app.api.responses import (
     CONVERSATION_ERROR_RESPONSES,
     READ_ERROR_RESPONSES,
@@ -15,10 +21,13 @@ from app.schemas import (
     CreateConversationRequest,
     GenerateDraftRequest,
     OrganizeConversationRequest,
+    SkipQuestionRequest,
     SubmitTurnRequest,
     UpdateStoryCardRequest,
 )
 from app.services.conversation import ConversationService
+from app.services.entities import User
+from app.services.quota import QuotaService
 
 router = APIRouter(prefix="/conversations", tags=["conversations"])
 Service = Annotated[ConversationService, Depends(get_conversation_service)]
@@ -33,9 +42,15 @@ Service = Annotated[ConversationService, Depends(get_conversation_service)]
     responses=VALIDATION_ERROR_RESPONSES,
 )
 async def create_conversation(
-    body: CreateConversationRequest, service: Service, request: Request
+    body: CreateConversationRequest,
+    service: Service,
+    request: Request,
+    user: Annotated[User | None, Depends(conversation_user)],
 ) -> ConversationResponse:
-    response = await service.create(body.request_id)
+    profile = body.profile or (user.profile if user else None)
+    response = await service.create(
+        body.request_id, profile, user.user_id if user else None
+    )
     request.state.conversation_id = response.conversation_id
     return response
 
@@ -47,7 +62,7 @@ async def create_conversation(
     summary="读取或恢复会话",
     responses=READ_ERROR_RESPONSES,
 )
-async def get_conversation(conversation_id: str, service: Service) -> ConversationResponse:
+async def get_conversation(conversation_id: OwnedConversation, service: Service) -> ConversationResponse:
     return await service.get(conversation_id)
 
 
@@ -59,13 +74,30 @@ async def get_conversation(conversation_id: str, service: Service) -> Conversati
     responses=CONVERSATION_ERROR_RESPONSES,
 )
 async def submit_turn(
-    conversation_id: str, body: SubmitTurnRequest, service: Service
+    conversation_id: OwnedConversation, body: SubmitTurnRequest, service: Service
 ) -> ConversationResponse:
     return await service.submit_turn(
         conversation_id,
         request_id=body.request_id,
         expected_version=body.expected_version,
         answer=body.answer,
+    )
+
+
+@router.post(
+    "/{conversation_id}/skip",
+    response_model=ConversationResponse,
+    operation_id="skipConversationQuestion",
+    summary="跳过当前问题",
+    responses=CONVERSATION_ERROR_RESPONSES,
+)
+async def skip_question(
+    conversation_id: OwnedConversation, body: SkipQuestionRequest, service: Service
+) -> ConversationResponse:
+    return await service.skip_question(
+        conversation_id,
+        request_id=body.request_id,
+        expected_version=body.expected_version,
     )
 
 
@@ -77,7 +109,7 @@ async def submit_turn(
     responses=CONVERSATION_ERROR_RESPONSES,
 )
 async def organize_conversation(
-    conversation_id: str, body: OrganizeConversationRequest, service: Service
+    conversation_id: OwnedConversation, body: OrganizeConversationRequest, service: Service
 ) -> ConversationResponse:
     return await service.organize(
         conversation_id,
@@ -94,7 +126,7 @@ async def organize_conversation(
     responses=CONVERSATION_ERROR_RESPONSES,
 )
 async def update_story_card(
-    conversation_id: str, body: UpdateStoryCardRequest, service: Service
+    conversation_id: OwnedConversation, body: UpdateStoryCardRequest, service: Service
 ) -> ConversationResponse:
     return await service.update_story_card(
         conversation_id,
@@ -112,7 +144,7 @@ async def update_story_card(
     responses=CONVERSATION_ERROR_RESPONSES,
 )
 async def confirm_story_card(
-    conversation_id: str, body: ConfirmStoryCardRequest, service: Service
+    conversation_id: OwnedConversation, body: ConfirmStoryCardRequest, service: Service
 ) -> ConversationResponse:
     return await service.confirm_story_card(
         conversation_id,
@@ -129,13 +161,33 @@ async def confirm_story_card(
     responses=CONVERSATION_ERROR_RESPONSES,
 )
 async def generate_draft(
-    conversation_id: str, body: GenerateDraftRequest, service: Service
+    conversation_id: OwnedConversation,
+    body: GenerateDraftRequest,
+    service: Service,
+    quota: Annotated[QuotaService, Depends(get_quota_service)],
+    user: Annotated[User | None, Depends(conversation_user)],
+    device_header: DeviceHeader = None,
 ) -> ConversationResponse:
-    return await service.generate_draft(
-        conversation_id,
-        request_id=body.request_id,
-        expected_version=body.expected_version,
-    )
+    # The first draft of a conversation uses the free allowance; regenerating it is free.
+    reserved = False
+    if quota.enabled and (await service.get(conversation_id)).draft is None:
+        device_id = quota.validate_device_id(device_header)
+        reserved = await quota.reserve(
+            device_id=device_id,
+            user_id=user.user_id if user else None,
+            conversation_id=conversation_id,
+        )
+    try:
+        return await service.generate_draft(
+            conversation_id,
+            request_id=body.request_id,
+            expected_version=body.expected_version,
+        )
+    except BaseException:
+        # A failed or rejected generation must not burn the user's only free attempt.
+        if reserved:
+            await quota.release(conversation_id)
+        raise
 
 
 @router.post(
@@ -146,7 +198,7 @@ async def generate_draft(
     responses=CONVERSATION_ERROR_RESPONSES,
 )
 async def complete_conversation(
-    conversation_id: str, body: CompleteConversationRequest, service: Service
+    conversation_id: OwnedConversation, body: CompleteConversationRequest, service: Service
 ) -> ConversationResponse:
     return await service.complete(
         conversation_id,

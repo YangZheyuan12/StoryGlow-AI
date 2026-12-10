@@ -2,7 +2,25 @@
 import { computed, nextTick, onMounted, ref } from 'vue'
 import StoryCard from './StoryCard.vue'
 import ProfileForm from './ProfileForm.vue'
-import { createConversation, getConversation, interact, usingMock } from './api.js'
+import LibraryView from './LibraryView.vue'
+import CommunityView from './CommunityView.vue'
+import AuthView from './AuthView.vue'
+import {
+  apiContract,
+  createConversation,
+  getConversation,
+  interact,
+  deleteAccount,
+  exportMyData,
+  fetchMe,
+  fetchQuota,
+  logout,
+  publishStory,
+  updateMe,
+  usingMock,
+} from './api.js'
+import { createId } from './ids.js'
+import { clearSession, readUser, saveUser } from './auth.js'
 
 const state = ref(null)
 const history = ref([])
@@ -10,6 +28,7 @@ const input = ref('')
 const reviewCard = ref(null)
 const draft = ref('')
 const busy = ref(false)
+const busyMessage = ref('')
 const error = ref('')
 const notice = ref('')
 const cardDialog = ref(null)
@@ -17,12 +36,51 @@ const cardButton = ref(null)
 const title = ref(null)
 const composer = ref(null)
 const transcript = ref(null)
-const clientId = crypto.randomUUID()
+const screen = ref(null)
+const clientId = createId()
 const retryRequest = ref(null)
+const account = ref(readUser())
+const signedIn = computed(() => usingMock || Boolean(account.value))
+const accountName = computed(() => account.value?.display_name || account.value?.username || '我')
+const avatarText = computed(() => (accountName.value || '我').slice(0, 1))
+const published = ref(false)
+const quota = ref(null)
+
+async function refreshQuota() {
+  try {
+    quota.value = await fetchQuota()
+  } catch {
+    quota.value = null
+  }
+}
+
 const profileKey = 'story-ai.profile.v1'
+const conversationKey = 'story-ai.conversation.v1'
 const profile = ref(readProfile())
 const remembered = ref(Boolean(profile.value))
 const editingProfile = ref(!profile.value)
+
+const activeTab = ref('design')
+const theme = ref('light')
+const toastText = ref('')
+let toastTimer = null
+
+const preferenceKey = 'story-ai.preferences.v1'
+const preferences = ref(readPreferences())
+const quickReplies = ['我站在最后一排，跟不上', '有位大姐带我慢慢练', '后来能跳完整支舞了']
+const cardFields = [
+  { key: 'title', label: '标题' },
+  { key: 'event', label: '发生的事' },
+  { key: 'action', label: '您做了什么' },
+  { key: 'result', label: '后来怎么样' },
+  { key: 'feeling', label: '您的感受' },
+]
+const steps = [
+  { title: '讲述经历', sub: '从一句话开始' },
+  { title: '核对故事卡', sub: '确认真实细节' },
+  { title: '生成短文', sub: '编辑并复制' },
+  { title: '完成分享', sub: '收进故事集' },
+]
 
 function readProfile() {
   try {
@@ -34,6 +92,162 @@ function readProfile() {
     // This browser may block local storage.
   }
   return null
+}
+
+function readPreferences() {
+  try {
+    return JSON.parse(localStorage.getItem(preferenceKey)) || {}
+  } catch {
+    return {}
+  }
+}
+
+function notify(message) {
+  toastText.value = message
+  clearTimeout(toastTimer)
+  toastTimer = setTimeout(() => { toastText.value = '' }, 2600)
+}
+
+async function onAuthenticated(session) {
+  account.value = session.user
+  refreshQuota()
+  saveUser(session.user)
+  if (session.user.profile) {
+    profile.value = session.user.profile
+    remembered.value = true
+    editingProfile.value = false
+    await restoreOrStart()
+  } else {
+    // No profile yet: collect it first, then saveProfile starts the conversation.
+    editingProfile.value = true
+    switchTab('profile')
+  }
+}
+
+async function signOut() {
+  await logout()
+  clearSession()
+  account.value = null
+  state.value = null
+  history.value = []
+  published.value = false
+  notify('已退出登录')
+}
+
+async function openConversation(conversationId) {
+  if (!conversationId || busy.value) return
+  switchTab('design')
+  busy.value = true
+  busyMessage.value = '正在打开这篇故事…'
+  error.value = ''
+  try {
+    apply(await getConversation(conversationId))
+    refreshQuota()
+    if (!history.value.length && state.value?.ui_state === 'question') {
+      history.value = [{ role: 'guide', text: questionText(state.value) }]
+    }
+  } catch (failure) {
+    error.value = failure.message
+  } finally {
+    busy.value = false
+    busyMessage.value = ''
+  }
+}
+
+const deleting = ref(false)
+const deletePassword = ref('')
+const deleteError = ref('')
+
+async function downloadMyData() {
+  if (busy.value) return
+  busy.value = true
+  busyMessage.value = '正在整理您的数据…'
+  try {
+    const data = await exportMyData()
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' })
+    const link = document.createElement('a')
+    const stamp = new Date().toISOString().slice(0, 10)
+    link.href = URL.createObjectURL(blob)
+    link.download = `storyglow-export-${stamp}.json`
+    link.click()
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000)
+    notify('已导出，文件在浏览器的下载位置')
+  } catch (failure) {
+    notify(failure.message)
+  } finally {
+    busy.value = false
+    busyMessage.value = ''
+  }
+}
+
+function openDelete() {
+  deleting.value = true
+  deletePassword.value = ''
+  deleteError.value = ''
+}
+
+async function confirmDelete() {
+  if (!deletePassword.value || busy.value) return
+  busy.value = true
+  deleteError.value = ''
+  try {
+    await deleteAccount(deletePassword.value)
+    deleting.value = false
+    account.value = null
+    state.value = null
+    history.value = []
+    published.value = false
+    notify('账号和全部数据已永久删除')
+  } catch (failure) {
+    deleteError.value = failure.message
+  } finally {
+    busy.value = false
+    deletePassword.value = ''
+  }
+}
+
+async function publishCurrent() {
+  if (!state.value || busy.value) return
+  busy.value = true
+  busyMessage.value = '正在发布到社区…'
+  try {
+    await publishStory(state.value.conversation_id)
+    published.value = true
+    notify('已发布到社区')
+  } catch (failure) {
+    error.value = failure.message
+  } finally {
+    busy.value = false
+    busyMessage.value = ''
+  }
+}
+
+function switchTab(tab) {
+  activeTab.value = tab
+  nextTick(() => { if (screen.value) screen.value.scrollTop = 0 })
+}
+
+function toggleTheme() {
+  theme.value = theme.value === 'light' ? 'dark' : 'light'
+  notify(theme.value === 'light' ? '已切换到「晨光」配色' : '已切换到「暮色」配色')
+}
+
+function savePreferences() {
+  try {
+    localStorage.setItem(preferenceKey, JSON.stringify(preferences.value))
+    notify('偏好已更新')
+  } catch {
+    notify('当前浏览器无法保存偏好')
+  }
+}
+
+async function useAsset(asset) {
+  switchTab('design')
+  if (!state.value) await start()
+  input.value = `我想讲讲「${asset.title}」。`
+  notify('已带入素材，补充几句就能开始')
+  await nextTick()
+  document.getElementById('answerInput')?.focus()
 }
 
 async function saveProfile(value, remember) {
@@ -48,7 +262,12 @@ async function saveProfile(value, remember) {
     storageError = '当前浏览器无法更新本机保存的资料。'
   }
   editingProfile.value = false
+  // Keep the account profile in sync so new conversations inherit it.
+  if (!usingMock && account.value) {
+    updateMe({ profile: value }).then(user => { account.value = user }).catch(() => {})
+  }
   if (!state.value) await start()
+  switchTab('design')
   if (storageError) notice.value = storageError
   await nextTick()
   title.value?.focus()
@@ -57,30 +276,64 @@ async function saveProfile(value, remember) {
 const phase = computed(() => state.value?.ui_state)
 const actions = computed(() => state.value?.actions ?? [])
 const can = type => actions.value.some(action => action.type === type)
+const pageTitle = computed(() => ({ design: '设计', library: '素材', community: '社区', profile: '我的' })[activeTab.value])
+const activeStep = computed(() => ({ question: 1, review: 2, draft: 3, complete: 4 })[phase.value] || 1)
+const progressLabel = computed(() => ({ question: '讲述中', review: '核对中', draft: '写作中', complete: '已完成' })[phase.value] || '未开始')
+const progressPercent = computed(() => Math.round((activeStep.value / 4) * 100))
+const questionCount = computed(() => {
+  const guideCount = history.value.filter(entry => entry.role === 'guide').length
+  return Math.min(Math.max(guideCount - 1, 1), 3)
+})
+const checklist = ['已经说出一件具体的事', '补充了当时的细节', '核对故事卡', '生成并复制短文']
 
 function apply(response) {
   state.value = response
-  if (response.ui_state === 'review' && response.story_card) {
-    const { event, details, result, feelings } = response.story_card
-    reviewCard.value = { event: event ?? '', details: details?.join('\n') ?? '', result: result ?? '', feelings: feelings?.join('\n') ?? '' }
+  if (response.draft) refreshQuota()
+  if (state.value?.conversation_id !== response.conversation_id) published.value = false
+  if (Array.isArray(response.messages) && response.messages.length) {
+    history.value = response.messages.map(message => ({ ...message }))
   }
-  if (response.ui_state === 'draft') draft.value = response.draft ?? ''
+  try {
+    sessionStorage.setItem(conversationKey, response.conversation_id)
+  } catch {
+    // Session storage may be unavailable in privacy mode.
+  }
+  if (response.ui_state === 'review' && response.story_card) {
+    const { title, event, action, result, feeling } = response.story_card
+    reviewCard.value = {
+      title: title ?? '',
+      event: event ?? '',
+      action: action ?? '',
+      result: result ?? '',
+      feeling: feeling ?? '',
+    }
+  }
+  if (response.ui_state === 'draft' && response.draft?.content) {
+    draft.value = response.draft.content
+  }
 }
+
+const questionText = response => response.question?.text || response.message
 
 async function start() {
   busy.value = true
+  busyMessage.value = '正在开始新的故事…'
   error.value = notice.value = ''
   try {
     const response = await createConversation(clientId, profile.value)
     input.value = draft.value = ''
+    history.value = []
     retryRequest.value = null
     reviewCard.value = null
-    history.value = [{ role: 'guide', text: response.question || response.message }]
     apply(response)
+    if (!history.value.length) {
+      history.value = [{ role: 'guide', text: questionText(response) }]
+    }
   } catch (failure) {
     error.value = failure.message
   } finally {
     busy.value = false
+    busyMessage.value = ''
   }
 }
 
@@ -89,25 +342,30 @@ async function submit({ content = null, command = null, payload = null, request 
   const sessionId = state.value.conversation_id
   const before = phase.value
   const body = request || {
-    request_id: crypto.randomUUID(), version: state.value.version,
+    request_id: createId(), version: state.value.version,
     input_type: command ? 'command' : 'text', content, command, payload,
   }
   busy.value = true
+  busyMessage.value = {
+    skip: '好的，正在换一个问题…',
+    organize: '正在整理故事要点…',
+    confirm_story_card: '正在确认故事卡…',
+    generate_draft: '正在生成并核对短文…',
+    regenerate: '正在重新生成并核对短文…',
+  }[body.command] || '请稍等，正在处理…'
   error.value = notice.value = ''
   retryRequest.value = null
   try {
     const response = await interact(sessionId, body)
-    if (body.input_type === 'text' && response.ui_state !== 'error') {
+    if (body.input_type === 'text') {
       history.value.push({ role: 'user', text: body.content })
       if (input.value.trim() === body.content) input.value = ''
     }
-    if (response.ui_state === 'question' && (response.question || response.message)) {
-      history.value.push({ role: 'guide', text: response.question || response.message })
-    }
-    if (response.ui_state === 'error') {
-      error.value = response.message || '暂时没能完成，请重试。'
-      retryRequest.value = body
-      return false
+    if (response.ui_state === 'question' && questionText(response)) {
+      const nextQuestion = questionText(response)
+      if (history.value.at(-1)?.text !== nextQuestion) {
+        history.value.push({ role: 'guide', text: nextQuestion })
+      }
     }
     apply(response)
     await nextTick()
@@ -118,24 +376,27 @@ async function submit({ content = null, command = null, payload = null, request 
     return true
   } catch (failure) {
     error.value = failure.status === 404 ? '这段对话已失效，请重新开始。' : failure.message
-    if ([409, 422].includes(failure.status)) {
+    if (failure.status === 409) {
       try {
         const current = await getConversation(sessionId)
-        const currentQuestion = current.question || current.message
+        const currentQuestion = questionText(current)
         if (current.ui_state === 'question' && currentQuestion && history.value.at(-1)?.text !== currentQuestion) {
           history.value.push({ role: 'guide', text: currentQuestion })
         }
         apply(current)
+        error.value = ''
+        notice.value = '已恢复到最新进度，请继续操作。'
       } catch {
         error.value = '暂时无法恢复对话。您可以保留当前输入，稍后再试。'
       }
-    } else if (!failure.status || [429, 502].includes(failure.status)) {
+    } else if (failure.retryable || !failure.status || [429, 502, 503, 504].includes(failure.status)) {
       retryRequest.value = body
     }
     if (failure.status === 404) retryRequest.value = 'start'
     return false
   } finally {
     busy.value = false
+    busyMessage.value = ''
   }
 }
 
@@ -148,25 +409,48 @@ function runAction(command) {
   return submit({ command })
 }
 
+function addMore() {
+  if (apiContract === 'legacy' && !usingMock) return runAction('add_more')
+  notify('当前接口暂不支持返回补充')
+}
+
+function skipQuestion() {
+  if (apiContract === 'legacy' && !usingMock) return runAction('skip')
+  if (can('skip')) return runAction('skip')
+  input.value = '这一题我先跳过，接着说下一件记得的事。'
+}
+
 function sameCard(a, b) {
-  return a.event === b.event && a.result === b.result
-    && a.details.join('\n') === (b.details ?? []).join('\n')
-    && a.feelings.join('\n') === (b.feelings ?? []).join('\n')
+  return ['title', 'event', 'action', 'result', 'feeling']
+    .every(key => (a[key] || '') === (b[key] || ''))
 }
 
 async function confirm() {
   if (!reviewCard.value || busy.value) return
-  const { event, details, result, feelings } = reviewCard.value
+  const { title: cardTitle, event, action, result, feeling } = reviewCard.value
+  if (!cardTitle.trim()) {
+    error.value = '请给故事留一个简短标题。'
+    return
+  }
   if (!event.trim()) {
     error.value = '请在「发生的事」里留下一句经历。'
     return
   }
-  const lines = value => value.split('\n').map(line => line.trim()).filter(Boolean)
-  const card = { event: event.trim(), details: lines(details), result: result.trim(), feelings: lines(feelings) }
-  if (!sameCard(card, state.value.story_card)) {
-    if (!await submit({ command: 'edit_card', payload: { story_card: card } })) return
+  const optional = value => value.trim() || null
+  const card = {
+    title: cardTitle.trim(),
+    event: event.trim(),
+    action: optional(action),
+    result: optional(result),
+    feeling: optional(feeling),
   }
-  if (phase.value === 'review' && can('confirm_card')) await runAction('confirm_card')
+  if (!sameCard(card, state.value.story_card)) {
+    if (!await submit({ command: 'edit_story_card', payload: { story_card: card } })) return
+  }
+  if (phase.value === 'review' && can('confirm_story_card')) {
+    if (!await runAction('confirm_story_card')) return
+  }
+  if (phase.value === 'draft' && can('generate_draft')) await runAction('generate_draft')
 }
 
 function retry() {
@@ -187,102 +471,322 @@ async function copy() {
   }
 }
 
-onMounted(() => {
-  if (profile.value) start()
+function goWrite() {
+  switchTab('design')
+  nextTick(() => start())
+}
+
+async function restoreOrStart() {
+  let conversationId = ''
+  try {
+    conversationId = sessionStorage.getItem(conversationKey) || ''
+  } catch {
+    // Fall back to a new conversation when storage is blocked.
+  }
+  if (!conversationId) return start()
+
+  busy.value = true
+  busyMessage.value = '正在恢复上次的故事…'
+  try {
+    const response = await getConversation(conversationId)
+    apply(response)
+    if (!history.value.length && response.ui_state === 'question') {
+      history.value = [{ role: 'guide', text: questionText(response) }]
+    }
+  } catch {
+    try { sessionStorage.removeItem(conversationKey) } catch { /* ignore */ }
+    await start()
+  } finally {
+    busy.value = false
+    busyMessage.value = ''
+  }
+}
+
+onMounted(async () => {
+  if (!usingMock && account.value) {
+    // Verify the stored token; an expired one clears the session and returns to the login page.
+    try {
+      account.value = await fetchMe()
+    } catch {
+      account.value = readUser()
+    }
+  }
+  if (!profile.value && account.value?.profile) {
+    profile.value = account.value.profile
+    remembered.value = true
+    editingProfile.value = false
+  }
+  if (signedIn.value) refreshQuota()
+  if (profile.value && signedIn.value) restoreOrStart()
 })
 </script>
 
 <template>
-  <header class="site-header">
-    <div class="header-inner">
-      <div class="brand">
-        <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true"><path d="M16 25c-3-4-7-5-12-4V8c5-1 9 0 12 4 3-4 7-5 12-4v13c-5-1-9 0-12 4Zm0 0V12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-        <span>拾光故事</span>
-      </div>
-      <div v-if="!editingProfile" class="header-actions">
-        <button class="quiet" type="button" :disabled="busy" @click="editingProfile = true">修改基本信息</button>
-        <button v-if="phase" ref="cardButton" class="outline" type="button" @click="cardDialog.showModal()">
-          查看故事卡
-        </button>
-      </div>
-    </div>
-  </header>
+  <div class="app-shell" :data-theme="theme">
+    <div class="phone">
+      <div class="status-bar"><span>9:41</span><span class="status-icons">●●●　▮</span></div>
 
-  <main v-if="editingProfile" class="workspace">
-    <ProfileForm :profile="profile" :remembered="remembered" @save="saveProfile" @cancel="editingProfile = false" />
-  </main>
-  <main v-else class="workspace">
-    <div class="heading">
-      <h1 ref="title" tabindex="-1">{{ { question: '今天，想讲哪一件事？', review: '核对您的故事', draft: '您的故事短文', end: '这次讲完了' }[phase] || '拾光故事' }}</h1>
-      <template v-if="phase === 'question' && history.length === 1">
-        <p>拾光故事帮您把自己的经历整理成一篇短文。</p>
-        <p>与AI助手倾诉并核对您的想法吧。</p>
-      </template>
-      <p v-else>{{ { question: '慢慢来，一次说一点就好。', review: '请看看这些要点，有需要的话可以直接修改。', draft: '您可以改成自己喜欢的说法，再复制分享。' }[phase] }}</p>
-    </div>
-
-    <dialog ref="cardDialog" class="card-dialog" aria-labelledby="card-title" @close="cardButton?.focus()" @click.self="cardDialog.close()">
-      <section class="dialog-content">
-        <div class="dialog-head">
-          <h2 id="card-title">我的故事卡</h2>
-          <button type="button" class="outline" autofocus @click="cardDialog.close()">关闭</button>
+      <header class="topbar">
+        <div class="nav-title">{{ pageTitle }}</div>
+        <div class="top-actions">
+          <button class="icon-btn" type="button" aria-label="通知" @click="notify('暂无新通知')">♢<span class="dot"></span></button>
+          <button class="icon-btn" type="button" aria-label="切换配色" @click="toggleTheme">✧</button>
+          <button class="avatar-btn" type="button" @click="switchTab('profile')">{{ avatarText }}</button>
         </div>
-        <p v-if="state?.story_card" class="card-status">{{ phase === 'draft' || state?.draft ? '已核对' : '待核对' }}</p>
-        <StoryCard :card="state?.story_card" />
-      </section>
-    </dialog>
+      </header>
 
-    <div class="panel" :aria-busy="busy">
-      <section v-if="phase === 'question'" class="conversation">
-        <ol ref="transcript" class="transcript" aria-label="对话记录" aria-live="polite">
-          <li v-for="(entry, index) in history" :key="index" :class="entry.role">
-            <div class="speaker">{{ entry.role === 'guide' ? '故事助手' : '您' }}</div>
-            <p>{{ entry.text }}</p>
-          </li>
-        </ol>
-        <form class="composer" @submit.prevent="send">
-          <label for="answer">您想说的话</label>
-          <textarea id="answer" v-model="input" rows="3" placeholder="在这里打字……" />
-          <div class="buttons">
-            <button v-if="can('skip')" type="button" class="quiet" :disabled="busy" @click="runAction('skip')">跳过</button>
-            <button v-if="can('organize')" type="button" class="outline" :disabled="busy" @click="runAction('organize')">先整理</button>
-            <button class="primary push" type="submit" :disabled="busy || !input.trim()">发送</button>
+      <main ref="screen" class="screen">
+        <section v-if="!signedIn" class="page-inner">
+          <AuthView @authenticated="onAuthenticated" @notify="notify" />
+        </section>
+
+        <section v-show="signedIn && activeTab === 'design'" class="page-inner">
+          <div class="page-head">
+            <div>
+              <h1>讲个新故事</h1>
+              <p>一次说一点就好。助手会帮您想起细节，最后整理成一篇可以复制的短文。</p>
+            </div>
+            <div class="head-actions">
+              <button class="btn btn-ghost" type="button" @click="notify('写作指引：一句话开始 → 回答追问 → 核对要点 → 生成短文')">写作指引</button>
+              <button class="btn btn-primary" type="button" @click="start">讲个新故事</button>
+            </div>
           </div>
-        </form>
-      </section>
 
-      <form v-else-if="phase === 'review'" class="form-panel" @submit.prevent="confirm">
-        <StoryCard :card="reviewCard" :editable="can('edit_card')" />
-        <div class="buttons">
-          <button v-if="can('add_more')" class="outline" type="button" :disabled="busy" @click="runAction('add_more')">返回补充</button>
-          <button v-if="can('confirm_card')" class="primary push" type="submit" :disabled="busy">确认并生成</button>
-        </div>
-      </form>
+          <div class="stepper">
+            <button v-for="(step, index) in steps" :key="step.title" class="step" :class="{ active: activeStep === index + 1, done: activeStep > index + 1 }" type="button">
+              <span class="step-num">{{ index + 1 }}</span>
+              <span class="step-copy"><b>{{ step.title }}</b><small>{{ step.sub }}</small></span>
+            </button>
+          </div>
 
-      <section v-else-if="phase === 'draft'" class="form-panel">
-        <label for="draft">短文</label>
-        <textarea id="draft" ref="composer" v-model="draft" rows="9" />
-        <p class="muted">分享前，请留意姓名、电话、住址等个人信息。</p>
-        <div class="buttons">
-          <button v-if="can('regenerate')" class="outline" type="button" :disabled="busy" @click="runAction('regenerate')">重新生成</button>
-          <button v-if="can('finish')" class="outline" type="button" :disabled="busy" @click="runAction('finish')">完成</button>
-          <button class="primary push" type="button" :disabled="busy || !draft.trim()" @click="copy">复制短文</button>
-        </div>
-      </section>
+          <p v-if="quota && !quota.unlimited" class="mode" data-testid="quota">
+            免费生成额度：剩余 {{ quota.remaining }} / {{ quota.limit }} 次（每个故事首次生成短文计 1 次，重新生成不计）
+          </p>
 
-      <section v-else-if="phase === 'end'" class="form-panel">
-        <p>{{ state.message }}</p>
-        <button class="primary" type="button" :disabled="busy" @click="start">讲一个新故事</button>
-      </section>
+          <div v-if="!state" class="card empty-card">
+            <div class="empty-mark">✧</div>
+            <h2>先从一句话开始</h2>
+            <p>点上面的「讲个新故事」，告诉我一件您记得的事。</p>
+            <button class="btn btn-primary" type="button" @click="start">开始</button>
+          </div>
 
-      <div v-if="error" class="feedback" role="alert">
-        <p>{{ error }}</p>
-        <button v-if="retryRequest || !state" class="outline" type="button" :disabled="busy" @click="retry">
-          {{ retryRequest === 'start' ? '重新开始' : '重试' }}
-        </button>
-      </div>
-      <p v-if="busy || notice" role="status" class="status">{{ busy ? '请稍等，正在处理…' : notice }}</p>
+          <div v-else-if="phase === 'question'" class="card">
+            <div class="card-head"><h2>和拾光聊一聊</h2><span class="badge badge-soft">第 {{ questionCount }} / 3 次追问</span></div>
+            <ul ref="transcript" class="transcript">
+              <li v-for="(entry, index) in history" :key="index" class="bubble-row" :class="{ mine: entry.role === 'user' }">
+                <div class="bubble-avatar">{{ entry.role === 'guide' ? '✧' : '您' }}</div>
+                <div class="bubble"><small>{{ entry.role === 'guide' ? '故事助手' : '您' }}</small>{{ entry.text }}</div>
+              </li>
+            </ul>
+            <div class="composer-box">
+              <label for="answerInput">您的回答</label>
+              <textarea id="answerInput" v-model="input" rows="3" placeholder="在这里写下您记得的细节……"></textarea>
+              <div class="chips">
+                <button v-for="reply in quickReplies" :key="reply" class="chip quick" type="button" @click="input = reply">{{ reply }}</button>
+              </div>
+              <div class="action-row">
+                <button class="btn btn-ghost" type="button" @click="skipQuestion">跳过这题</button>
+                <button v-if="can('organize')" class="btn btn-ghost" type="button" @click="runAction('organize')">先整理</button>
+                <button class="btn btn-primary push" type="button" :disabled="busy || !input.trim()" @click="send">发送回答</button>
+              </div>
+            </div>
+          </div>
+
+          <form v-else-if="phase === 'review'" class="card form-panel" @submit.prevent="confirm">
+            <div class="card-head"><h2>这些是您的故事要点</h2><span class="badge badge-mint">可直接修改</span></div>
+            <p class="hint-text">只有您确认后，才会生成短文。改过的地方会重新核对。</p>
+            <div class="story-fields">
+              <div v-for="(field, index) in cardFields" :key="field.key" class="story-field">
+                <label><span class="num">{{ index + 1 }}</span>{{ field.label }}</label>
+                <input v-if="field.key === 'title'" v-model="reviewCard[field.key]" :required="index < 2">
+                <textarea v-else v-model="reviewCard[field.key]" rows="2" :required="index < 2"></textarea>
+              </div>
+            </div>
+            <div class="action-row">
+              <button v-if="apiContract === 'legacy'" class="btn btn-ghost" type="button" @click="addMore">返回继续补充</button>
+              <button class="btn btn-primary push" type="submit" :disabled="busy">确认故事卡并生成</button>
+            </div>
+          </form>
+
+          <div v-else-if="phase === 'draft'" class="card form-panel">
+            <div class="card-head"><h2>您的故事短文</h2><span class="badge badge-accent">可自由编辑</span></div>
+            <template v-if="state?.draft">
+              <div class="draft-wrap">
+                <textarea ref="composer" v-model="draft" rows="8"></textarea>
+                <span class="char-count">{{ draft.length }} 字</span>
+              </div>
+              <div class="notice-line">分享前请再看看：有没有写到自己或他人的姓名、电话、住址等隐私信息。</div>
+              <div class="action-row">
+                <button v-if="can('regenerate')" class="btn btn-ghost" type="button" :disabled="busy" @click="runAction('regenerate')">重新生成</button>
+                <button class="btn btn-ghost" type="button" @click="copy">复制短文</button>
+                <button
+                  v-if="!usingMock && !published"
+                  class="btn btn-ghost"
+                  type="button"
+                  :disabled="busy"
+                  @click="publishCurrent"
+                >发布到社区</button>
+                <button v-if="can('finish')" class="btn btn-primary push" type="button" :disabled="busy" @click="runAction('finish')">完成并保存</button>
+              </div>
+            </template>
+            <template v-else>
+              <p>故事卡已经确认，可以生成短文。</p>
+              <button v-if="can('generate_draft')" class="btn btn-primary" type="button" :disabled="busy" @click="runAction('generate_draft')">生成短文</button>
+            </template>
+          </div>
+
+          <div v-else-if="phase === 'complete'" class="card done-box">
+            <div class="done-icon">✓</div>
+            <h3>这篇故事已经收好啦</h3>
+            <p>{{ state.message || '它现在在您的故事集里，也可以随时复制分享给朋友。' }}</p>
+            <div class="action-row center">
+              <button class="btn btn-primary" type="button" @click="start">讲一个新故事</button>
+              <button class="btn btn-ghost" type="button" @click="switchTab('community')">去社区看看</button>
+              <button class="btn btn-ghost" type="button" @click="copy">再复制一次</button>
+              <button
+                v-if="!usingMock && !published"
+                class="btn btn-ghost"
+                type="button"
+                :disabled="busy"
+                @click="publishCurrent"
+              >发布到社区</button>
+            </div>
+          </div>
+
+          <div v-if="error" class="feedback" role="alert">
+            <p>{{ error }}</p>
+            <button v-if="retryRequest || !state" class="btn btn-ghost btn-sm" type="button" :disabled="busy" @click="retry">{{ retryRequest === 'start' ? '重新开始' : '重试' }}</button>
+          </div>
+          <p v-if="busy || notice" class="status" role="status">{{ busy ? busyMessage : notice }}</p>
+
+          <div class="card side-card">
+            <div class="card-head"><h2>本次故事进度</h2><span class="badge badge-soft">{{ progressLabel }}</span></div>
+            <div class="progress-track"><div class="progress-fill" :style="{ width: progressPercent + '%' }"></div></div>
+            <ul class="check-list">
+              <li v-for="(item, index) in checklist" :key="item" :class="{ done: index < activeStep }"><span class="tick">✓</span>{{ item }}</li>
+            </ul>
+          </div>
+
+          <div v-if="state?.story_card" class="card side-card">
+            <div class="card-head"><h2>本次要点</h2></div>
+            <div class="story-list">
+              <div class="story-row"><span class="bar" style="background:var(--primary)"></span><div class="txt"><b>场景</b><small>{{ state.story_card.event }}</small></div></div>
+              <div class="story-row"><span class="bar" style="background:var(--accent)"></span><div class="txt"><b>帮助</b><small>{{ state.story_card.action || '暂未记录' }}</small></div></div>
+              <div class="story-row"><span class="bar" style="background:var(--gold)"></span><div class="txt"><b>感受</b><small>{{ state.story_card.feeling || '暂未记录' }}</small></div></div>
+            </div>
+          </div>
+
+          <div class="card side-card">
+            <div class="card-head"><h2>写作小贴士</h2></div>
+            <ul class="tip-list">
+              <li>不用写得完整，一句话就可以开始。</li>
+              <li>助手一次只问一个问题，答不上来可以跳过。</li>
+              <li>故事卡上的内容都可以改，改完再生成。</li>
+              <li>短文里的每一句，都来自您说过的细节。</li>
+            </ul>
+          </div>
+          <p v-if="usingMock" class="mode">本地演示 · 请使用虚构或脱敏的故事</p>
+        </section>
+
+        <section v-show="signedIn && activeTab === 'library'" class="page-inner">
+          <LibraryView v-if="signedIn" :active="activeTab === 'library'" @use="useAsset" @notify="notify" @open="openConversation" />
+        </section>
+
+        <section v-show="signedIn && activeTab === 'community'" class="page-inner">
+          <CommunityView v-if="signedIn" :active="activeTab === 'community'" @write="goWrite" @notify="notify" />
+        </section>
+
+        <section v-show="signedIn && activeTab === 'profile'" class="page-inner">
+          <template v-if="editingProfile">
+            <div class="page-head"><div><h1>基本信息</h1><p>请提供您的基本信息便于我们更准确地梳理。</p></div></div>
+            <ProfileForm :profile="profile" :remembered="remembered" @save="saveProfile" @cancel="editingProfile = false" />
+          </template>
+          <template v-else>
+            <div class="page-head">
+              <div><h1>您好，陈阿姨</h1><p>这里保存您的故事偏好与本机资料，让每一次讲述都更像您。</p></div>
+            </div>
+
+            <div class="card profile-card">
+              <div class="profile-top"><span class="profile-avatar">陈</span><div><b>陈慧兰</b><small>退休教师 · 杭州 · 爱跳舞也爱拍照</small></div></div>
+              <div class="profile-stats">
+                <div><b>12</b><span>已写故事</span></div>
+                <div><b>28</b><span>素材收藏</span></div>
+                <div><b>86</b><span>获得点赞</span></div>
+              </div>
+              <div class="action-row">
+                <button class="btn btn-ghost" type="button" @click="editingProfile = true">编辑资料</button>
+                <button v-if="!usingMock" class="btn btn-ghost" type="button" @click="signOut">退出登录</button>
+                <button class="btn btn-ghost" type="button" @click="notify('个人主页分享将在社区上线后开放')">分享我的故事名片</button>
+              </div>
+            </div>
+
+            <form class="card form-panel" @submit.prevent="savePreferences">
+              <div class="card-head"><h2>故事偏好</h2><span class="badge badge-soft">本机保存</span></div>
+              <p class="hint-text">生成短文时会参考这些选择。</p>
+              <label>希望助手怎样称呼您
+                <select v-model="preferences.address"><option>阿姨</option><option>您名字</option><option>不用称呼</option></select>
+              </label>
+              <label>喜欢的文风
+                <select v-model="preferences.style"><option>朴实真诚</option><option>温暖回忆</option><option>轻松幽默</option></select>
+              </label>
+              <label>短文篇幅
+                <select v-model="preferences.length"><option>100 字以内</option><option>150 字左右</option><option>200 字以上</option></select>
+              </label>
+              <label class="check-row"><input v-model="preferences.polish" type="checkbox"><span><b>生成后自动润色措辞</b><small>只调整语句通顺度，不新增事实。</small></span></label>
+              <button class="btn btn-primary" type="submit">保存偏好</button>
+            </form>
+
+            <div class="card side-card">
+              <div class="card-head"><h2>隐私与安全</h2></div>
+              <ul class="rule-list">
+                <li><b>资料保存方式</b><small>当前仅保存在本机浏览器</small></li>
+                <li><b>敏感信息提醒</b><small>复制前提示检查姓名、电话、住址</small></li>
+                <li><b>数据导出</b><small>{{ usingMock ? '连接后端后开放' : '下载您的资料、聊天记录、故事卡和短文（JSON）' }}</small></li>
+                <li><b>删除本机资料</b><small>仅清除浏览器中保存的资料</small></li>
+                <li v-if="!usingMock"><b>注销账号</b><small>永久删除账号和全部故事，无法恢复</small></li>
+              </ul>
+              <div v-if="!usingMock" class="action-row">
+                <button class="btn btn-ghost" type="button" data-testid="export-data" :disabled="busy" @click="downloadMyData">导出我的数据</button>
+                <button class="btn btn-ghost danger" type="button" data-testid="open-delete" @click="openDelete">注销账号</button>
+              </div>
+              <form v-if="deleting" class="form-panel danger-panel" data-testid="delete-panel" @submit.prevent="confirmDelete">
+                <p>注销后，您的账号、聊天记录、故事卡、短文和已发布的故事都会被永久删除，无法恢复。建议先导出数据。</p>
+                <label for="deletePassword">请输入密码确认</label>
+                <input id="deletePassword" v-model="deletePassword" type="password" autocomplete="current-password" maxlength="128" required>
+                <p v-if="deleteError" class="feedback" role="alert">{{ deleteError }}</p>
+                <div class="action-row">
+                  <button class="btn btn-ghost" type="button" @click="deleting = false">取消</button>
+                  <button class="btn btn-primary push danger-solid" type="submit" data-testid="confirm-delete" :disabled="busy || !deletePassword">永久删除</button>
+                </div>
+              </form>
+            </div>
+
+            <div class="card side-card">
+              <div class="card-head"><h2>最近故事</h2><button class="btn btn-ghost btn-sm" type="button" @click="switchTab('design')">去写新故事</button></div>
+              <div class="recent-row"><div><b>第一次跟不上，后来跳完整支舞</b><small>12月5日 · 已完成</small></div><span class="badge badge-mint">已发布</span></div>
+              <div class="recent-row"><div><b>阳台上的第一茬小青菜</b><small>11月28日 · 草稿</small></div><span class="badge badge-soft">草稿</span></div>
+              <div class="recent-row"><div><b>老同事聚会那天</b><small>11月20日 · 已完成</small></div><span class="badge badge-soft">已保存</span></div>
+            </div>
+            <p class="mode">接口契约：{{ apiContract }} · {{ usingMock ? '本地演示' : '已连接后端' }}</p>
+          </template>
+        </section>
+      </main>
+
+      <nav v-if="signedIn" class="tabbar">
+        <button class="tab" :class="{ active: activeTab === 'design' }" type="button" @click="switchTab('design')"><span class="tab-ico">✧</span><span>设计</span></button>
+        <button class="tab" :class="{ active: activeTab === 'library' }" type="button" @click="switchTab('library')"><span class="tab-ico">▤</span><span>素材</span></button>
+        <button class="tab" :class="{ active: activeTab === 'community' }" type="button" @click="switchTab('community')"><span class="tab-ico">◍</span><span>社区</span></button>
+        <button class="tab" :class="{ active: activeTab === 'profile' }" type="button" @click="switchTab('profile')"><span class="tab-ico">♙</span><span>我的</span></button>
+      </nav>
+
+      <dialog ref="cardDialog" class="card-dialog" @close="cardButton?.focus()" @click.self="cardDialog.close()">
+        <section class="dialog-content">
+          <div class="dialog-head"><h2>我的故事卡</h2><button class="btn btn-outline btn-sm" type="button" @click="cardDialog.close()">关闭</button></div>
+          <StoryCard :card="state?.story_card" />
+        </section>
+      </dialog>
     </div>
-    <p v-if="usingMock" class="mode">本地演示 · 请使用虚构或脱敏的故事</p>
-  </main>
+
+    <div v-if="toastText" class="toast">{{ toastText }}</div>
+  </div>
 </template>

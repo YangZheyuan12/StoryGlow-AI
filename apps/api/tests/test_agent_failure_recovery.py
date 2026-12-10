@@ -20,9 +20,12 @@ class FailingFollowUpAgent(MockAgentGateway):
         follow_up_index: int,
         *,
         answers: list[str],
+        answer_slots: list[str],
+        analysis,
         conversation_id: str,
+        profile=None,
     ) -> Question:
-        del follow_up_index, answers, conversation_id
+        del follow_up_index, answers, answer_slots, analysis, conversation_id, profile
         raise DifyRequestError("timeout", "Dify workflow timed out")
 
 
@@ -46,6 +49,7 @@ async def test_agent_failure_keeps_conversation_at_previous_version() -> None:
     assert restored is not None
     assert restored.version == 1
     assert restored.answers == []
+    assert restored.answer_slots == []
 
 
 def test_agent_failure_maps_to_retryable_api_error() -> None:

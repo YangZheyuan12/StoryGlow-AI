@@ -5,12 +5,12 @@ import json
 import httpx
 import pytest
 
-from app.agent.contracts import AGENT_WORKFLOW_VERSION, WorkflowTask
+from app.agent.contracts import AGENT_WORKFLOW_VERSION, AnalyzeTurnData, WorkflowTask
 from app.agent.dify_client import DifyClient
 from app.agent.dify_gateway import DifyAgentGateway
 from app.agent.errors import DifyOutputError
 from app.agent.run_recorder import InMemoryWorkflowRunRecorder, WorkflowRunStatus
-from app.schemas import StoryCard
+from app.schemas import QuestionSlot, StoryCard, UserProfile
 
 
 def envelope(task: WorkflowTask, data: dict[str, object]) -> dict[str, object]:
@@ -59,6 +59,7 @@ async def test_gateway_validates_structured_output_and_records_success() -> None
         assert body["response_mode"] == "blocking"
         assert body["user"] == "c_test"
         assert body["inputs"]["schema_version"] == AGENT_WORKFLOW_VERSION
+        assert json.loads(body["inputs"]["answer_slots_json"]) == ["event"]
         return dify_response(
             envelope(
                 WorkflowTask.ANALYZE_TURN,
@@ -152,6 +153,44 @@ async def test_timeout_is_retried_once() -> None:
 
     assert calls == 2
     assert output["task"] == "compose_question"
+
+
+@pytest.mark.asyncio
+async def test_follow_up_receives_analyzed_missing_slots() -> None:
+    async def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        inputs = body["inputs"]
+        assert json.loads(inputs["answer_slots_json"]) == ["event"]
+        assert json.loads(inputs["missing_slots_json"]) == ["action", "feeling"]
+        assert json.loads(inputs["facts_json"])["event"] == "我参加了社区活动。"
+        assert json.loads(inputs["profile_json"])["hobbies"] == ["跳舞"]
+        return dify_response(
+            envelope(
+                WorkflowTask.COMPOSE_QUESTION,
+                {"question": {"slot": "action", "text": "您当时具体做了什么？"}},
+            )
+        )
+
+    analysis = AnalyzeTurnData(
+        facts=StoryCard(title="社区活动", event="我参加了社区活动。"),
+        missing_slots=[QuestionSlot.ACTION, QuestionSlot.FEELING],
+        safety_flag="safe",
+    )
+    recorder = InMemoryWorkflowRunRecorder()
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(handler), base_url="https://dify.test/v1/"
+    ) as http_client:
+        gateway = DifyAgentGateway(make_client(http_client), recorder)
+        question = await gateway.follow_up_question(
+            0,
+            answers=["我参加了社区活动。"],
+            answer_slots=["event"],
+            analysis=analysis,
+            conversation_id="c_test",
+            profile=UserProfile(ageRange="60–69 岁", gender="女", hobbies=["跳舞"]),
+        )
+
+    assert question.slot is QuestionSlot.ACTION
 
 
 @pytest.mark.asyncio
