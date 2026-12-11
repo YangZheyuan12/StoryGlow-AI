@@ -622,8 +622,8 @@ onMounted(async () => {
                 <button v-for="reply in quickReplies" :key="reply" class="chip quick" type="button" @click="input = reply">{{ reply }}</button>
               </div>
               <div class="action-row">
-                <button class="btn btn-ghost" type="button" @click="skipQuestion">跳过这题</button>
-                <button v-if="can('organize')" class="btn btn-ghost" type="button" @click="runAction('organize')">先整理</button>
+                <button class="btn btn-ghost" type="button" :disabled="busy" @click="skipQuestion">跳过这题</button>
+                <button v-if="can('organize')" class="btn btn-ghost" type="button" :disabled="busy" @click="runAction('organize')">先整理</button>
                 <button class="btn btn-primary push" type="button" :disabled="busy || !input.trim()" @click="send">发送回答</button>
               </div>
             </div>
