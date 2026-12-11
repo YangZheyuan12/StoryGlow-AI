@@ -28,6 +28,9 @@ docker compose --env-file .env.production -f compose.production.yml ps
 curl --fail http://127.0.0.1:18000/health
 ```
 
+中国大陆服务器可以在 `.env.production` 设置
+`PYPI_INDEX_URL=https://mirrors.aliyun.com/pypi/simple/` 加速首次镜像构建。
+
 Compose 会先等待 PostgreSQL 健康，再执行 Alembic 到最新版本；迁移成功后才启动 API。
 
 ## HTTPS

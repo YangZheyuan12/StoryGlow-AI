@@ -24,6 +24,8 @@ services:
     build:
       context: .
       dockerfile: apps/api/Dockerfile
+      args:
+        PIP_INDEX_URL: ${PYPI_INDEX_URL:-https://pypi.org/simple}
     image: storyglow-api:latest
     env_file: .env.production
     environment:
@@ -38,6 +40,8 @@ services:
     build:
       context: .
       dockerfile: apps/api/Dockerfile
+      args:
+        PIP_INDEX_URL: ${PYPI_INDEX_URL:-https://pypi.org/simple}
     image: storyglow-api:latest
     restart: unless-stopped
     env_file: .env.production
