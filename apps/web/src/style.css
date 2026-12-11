@@ -360,6 +360,18 @@ textarea::placeholder, input::placeholder { color: var(--muted); opacity: .8; }
   font-size: 13px;
 }
 .feedback p { margin: 0 0 8px; }
+.field-error {
+  display: block;
+  margin-top: 4px;
+  color: #c33b32;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.45;
+}
+input.input-error:not([type="checkbox"]):not([type="radio"]):not([type="file"]) {
+  border-color: #d84a3d;
+  background: color-mix(in srgb, var(--accent-soft) 55%, var(--surface));
+}
 .status { margin: 0 0 13px; padding: 8px 12px; border-radius: 10px; background: var(--primary-soft); color: var(--primary); font-size: 12px; }
 .mode { margin: 4px 0 0; text-align: center; font-size: 11px; color: var(--muted); }
 
@@ -503,6 +515,8 @@ textarea::placeholder, input::placeholder { color: var(--muted); opacity: .8; }
 }
 .profile-options label:has(:checked) { border-color: var(--primary); background: var(--primary-soft); color: var(--primary); }
 .profile-form input { width: 17px; height: 17px; margin: 0; accent-color: var(--primary); }
+.profile-form input:not([type="checkbox"]):not([type="radio"]) { width: 100%; }
+.profile-text-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .remember-profile { margin: 4px 0; }
 .recent-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 9px 0; border-bottom: 1px solid var(--line); }
 .recent-row:last-child { border-bottom: 0; }

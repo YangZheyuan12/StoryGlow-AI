@@ -43,6 +43,11 @@ const account = ref(readUser())
 const signedIn = computed(() => usingMock || Boolean(account.value))
 const accountName = computed(() => account.value?.display_name || account.value?.username || '我')
 const avatarText = computed(() => (accountName.value || '我').slice(0, 1))
+const profileSummary = computed(() => {
+  const details = [profile.value?.occupation, profile.value?.city]
+  if (profile.value?.hobbies?.length) details.push(profile.value.hobbies.join('、'))
+  return details.filter(Boolean).join(' · ') || '还没有填写职业、城市和爱好'
+})
 const published = ref(false)
 const quota = ref(null)
 
@@ -59,6 +64,8 @@ const conversationKey = 'story-ai.conversation.v1'
 const profile = ref(readProfile())
 const remembered = ref(Boolean(profile.value))
 const editingProfile = ref(!profile.value)
+const profileSaving = ref(false)
+const profileError = ref('')
 
 const activeTab = ref('design')
 const theme = ref('light')
@@ -119,6 +126,8 @@ async function onAuthenticated(session) {
     await restoreOrStart()
   } else {
     // No profile yet: collect it first, then saveProfile starts the conversation.
+    profile.value = null
+    remembered.value = false
     editingProfile.value = true
     switchTab('profile')
   }
@@ -128,6 +137,9 @@ async function signOut() {
   await logout()
   clearSession()
   account.value = null
+  profile.value = null
+  remembered.value = false
+  editingProfile.value = true
   state.value = null
   history.value = []
   published.value = false
@@ -194,6 +206,9 @@ async function confirmDelete() {
     await deleteAccount(deletePassword.value)
     deleting.value = false
     account.value = null
+    profile.value = null
+    remembered.value = false
+    editingProfile.value = true
     state.value = null
     history.value = []
     published.value = false
@@ -250,9 +265,26 @@ async function useAsset(asset) {
   document.getElementById('answerInput')?.focus()
 }
 
-async function saveProfile(value, remember) {
-  profile.value = value
-  remembered.value = remember
+async function saveProfile(value, remember, displayName) {
+  const nickname = displayName.trim()
+  if (!nickname) {
+    profileError.value = '昵称不能为空。'
+    return
+  }
+  profileSaving.value = true
+  profileError.value = ''
+  const needsConversation = !state.value
+  try {
+    if (!usingMock && account.value) {
+      account.value = await updateMe({ display_name: nickname, profile: value })
+    }
+    profile.value = value
+    remembered.value = remember
+  } catch (failure) {
+    profileError.value = failure.message || '资料暂时无法保存，请稍后再试。'
+    profileSaving.value = false
+    return
+  }
   let storageError = ''
   try {
     if (remember) localStorage.setItem(profileKey, JSON.stringify(value))
@@ -262,15 +294,16 @@ async function saveProfile(value, remember) {
     storageError = '当前浏览器无法更新本机保存的资料。'
   }
   editingProfile.value = false
-  // Keep the account profile in sync so new conversations inherit it.
-  if (!usingMock && account.value) {
-    updateMe({ profile: value }).then(user => { account.value = user }).catch(() => {})
+  if (needsConversation) {
+    await start()
+    switchTab('design')
+  } else {
+    notify('个人资料已更新')
   }
-  if (!state.value) await start()
-  switchTab('design')
   if (storageError) notice.value = storageError
+  profileSaving.value = false
   await nextTick()
-  title.value?.focus()
+  if (needsConversation) title.value?.focus()
 }
 
 const phase = computed(() => state.value?.ui_state)
@@ -510,8 +543,12 @@ onMounted(async () => {
     } catch {
       account.value = readUser()
     }
-  }
-  if (!profile.value && account.value?.profile) {
+    // The signed-in account is canonical. Never show another account's profile
+    // just because it was previously remembered in this browser.
+    profile.value = account.value?.profile ?? null
+    remembered.value = Boolean(profile.value)
+    editingProfile.value = !profile.value
+  } else if (!profile.value && account.value?.profile) {
     profile.value = account.value.profile
     remembered.value = true
     editingProfile.value = false
@@ -696,18 +733,26 @@ onMounted(async () => {
           <CommunityView v-if="signedIn" :active="activeTab === 'community'" @write="goWrite" @notify="notify" />
         </section>
 
-        <section v-show="signedIn && activeTab === 'profile'" class="page-inner">
+        <section v-if="signedIn && activeTab === 'profile'" class="page-inner">
           <template v-if="editingProfile">
             <div class="page-head"><div><h1>基本信息</h1><p>请提供您的基本信息便于我们更准确地梳理。</p></div></div>
-            <ProfileForm :profile="profile" :remembered="remembered" @save="saveProfile" @cancel="editingProfile = false" />
+            <ProfileForm
+              :display-name="accountName"
+              :profile="profile"
+              :remembered="remembered"
+              :saving="profileSaving"
+              @save="saveProfile"
+              @cancel="editingProfile = false"
+            />
+            <p v-if="profileError" class="feedback" role="alert">{{ profileError }}</p>
           </template>
           <template v-else>
             <div class="page-head">
-              <div><h1>您好，陈阿姨</h1><p>这里保存您的故事偏好与本机资料，让每一次讲述都更像您。</p></div>
+              <div><h1>您好，{{ accountName }}</h1><p>这里保存您的故事偏好与个人资料，让每一次讲述都更像您。</p></div>
             </div>
 
             <div class="card profile-card">
-              <div class="profile-top"><span class="profile-avatar">陈</span><div><b>陈慧兰</b><small>退休教师 · 杭州 · 爱跳舞也爱拍照</small></div></div>
+              <div class="profile-top"><span class="profile-avatar">{{ avatarText }}</span><div><b>{{ accountName }}</b><small>{{ profileSummary }}</small></div></div>
               <div class="profile-stats">
                 <div><b>12</b><span>已写故事</span></div>
                 <div><b>28</b><span>素材收藏</span></div>
@@ -739,7 +784,7 @@ onMounted(async () => {
             <div class="card side-card">
               <div class="card-head"><h2>隐私与安全</h2></div>
               <ul class="rule-list">
-                <li><b>资料保存方式</b><small>当前仅保存在本机浏览器</small></li>
+                <li><b>资料保存方式</b><small>{{ usingMock ? '当前仅保存在本机浏览器' : '已加密传输并保存在账号中' }}</small></li>
                 <li><b>敏感信息提醒</b><small>复制前提示检查姓名、电话、住址</small></li>
                 <li><b>数据导出</b><small>{{ usingMock ? '连接后端后开放' : '下载您的资料、聊天记录、故事卡和短文（JSON）' }}</small></li>
                 <li><b>删除本机资料</b><small>仅清除浏览器中保存的资料</small></li>

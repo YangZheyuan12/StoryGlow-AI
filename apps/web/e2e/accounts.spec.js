@@ -13,7 +13,7 @@ async function register(page, username, nickname) {
   await page.getByRole('button', { name: '没有账号' }).click()
   await page.getByLabel('用户名').fill(username)
   await page.getByLabel('密码').fill(PASSWORD)
-  await page.getByLabel(/昵称/).fill(nickname)
+  await page.getByLabel('昵称（可选）', { exact: true }).fill(nickname)
   await page.getByLabel('邀请码').fill(INVITE)
   await page.getByRole('button', { name: '注册并开始' }).click()
 }
@@ -40,17 +40,47 @@ test('login wall, wrong invite code, and wrong credentials', async ({ page }) =>
   await expect(page.getByRole('navigation')).toHaveCount(0)
 
   await page.getByRole('button', { name: '没有账号' }).click()
+  await page.getByLabel('用户名').fill('不合规')
+  await page.getByLabel('密码').fill('12345678')
+  await page.getByRole('button', { name: '注册并开始' }).click()
+  await expect(page.getByText('账号名称需为 3–30 位小写字母、数字或下划线。')).toBeVisible()
+  await expect(page.getByText('密码需同时包含字母，以及数字或符号。')).toBeVisible()
+
   await page.getByLabel('用户名').fill(uniqueName('bad'))
   await page.getByLabel('密码').fill(PASSWORD)
   await page.getByLabel('邀请码').fill('wrong')
   await page.getByRole('button', { name: '注册并开始' }).click()
-  await expect(page.getByRole('alert')).toContainText('邀请码不正确')
+  await expect(page.getByText('邀请码不存在或已失效，请联系管理员确认。')).toBeVisible()
 
   await page.getByRole('button', { name: '已有账号' }).click()
   await page.getByLabel('用户名').fill('nobody_here')
   await page.getByLabel('密码').fill('wrong-pass-1')
   await page.getByRole('button', { name: '登录', exact: true }).click()
-  await expect(page.getByRole('alert')).toContainText('用户名或密码不正确')
+  await expect(page.getByRole('alert')).toContainText('账号名称或密码不正确')
+})
+
+test('profile uses the registered nickname and persists edited nickname, occupation, and city', async ({ page }) => {
+  const username = uniqueName('profile')
+  await register(page, username, '初始昵称')
+  await completeProfile(page)
+
+  await page.locator('.tabbar').getByRole('button', { name: /我的/ }).click()
+  await expect(page.getByRole('heading', { name: '您好，初始昵称' })).toBeVisible()
+  await expect(page.locator('.profile-top')).toContainText('初始昵称')
+
+  await page.getByRole('button', { name: '编辑资料' }).click()
+  await page.getByLabel('昵称').fill('新的昵称')
+  await page.getByLabel(/职业/).fill('退休教师')
+  await page.getByLabel(/居住城市/).fill('杭州')
+  await page.getByRole('button', { name: '保存资料' }).click()
+
+  await expect(page.getByRole('heading', { name: '您好，新的昵称' })).toBeVisible()
+  await expect(page.locator('.profile-top')).toContainText('退休教师 · 杭州')
+
+  await page.reload()
+  await page.locator('.tabbar').getByRole('button', { name: /我的/ }).click()
+  await expect(page.getByRole('heading', { name: '您好，新的昵称' })).toBeVisible()
+  await expect(page.locator('.profile-top')).toContainText('退休教师 · 杭州')
 })
 
 test('publish, read as another user, then export and delete the account', async ({
@@ -103,7 +133,7 @@ test('publish, read as another user, then export and delete the account', async 
   await page.getByLabel('用户名').fill(author)
   await page.getByLabel('密码').fill(PASSWORD)
   await page.getByRole('button', { name: '登录', exact: true }).click()
-  await expect(page.getByRole('alert')).toContainText('用户名或密码不正确')
+  await expect(page.getByRole('alert')).toContainText('账号名称或密码不正确')
 })
 
 test('a device gets one free draft; a second story is blocked with a clear message', async ({
