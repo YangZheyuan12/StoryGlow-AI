@@ -42,8 +42,9 @@ Certbot 的 Docker 镜像签发 `storyglow.bond` 和 `www.storyglow.bond` 证书
 
 ## 数据备份
 
-命名卷能保证容器重建不丢数据，但不能代替备份。定期执行 `pg_dump -Fc` 并把备份复制到
-服务器之外；更新前至少保留一次可验证恢复的数据库备份。
+命名卷能保证容器重建不丢数据，但不能代替备份。服务器通过
+`deploy/backup-postgres.sh` 每日执行 `pg_dump -Fc`，在 `/opt/storyglow/backups` 保留
+14 天；仍应定期把备份复制到服务器之外，并验证恢复流程。
 
 ## 切换 Dify
 
