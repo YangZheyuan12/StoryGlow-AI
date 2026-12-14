@@ -23,6 +23,7 @@ class AgentGateway(Protocol):
         answer_slots: list[str],
         conversation_id: str,
         profile: UserProfile | None = None,
+        context: dict[str, object] | None = None,
     ) -> AnalyzeTurnData: ...
 
     async def follow_up_question(
@@ -36,10 +37,12 @@ class AgentGateway(Protocol):
         profile: UserProfile | None = None,
     ) -> Question: ...
 
-    async def organize_story(
-        self, answers: list[str], *, conversation_id: str
-    ) -> StoryCard: ...
+    async def organize_story(self, answers: list[str], *, conversation_id: str) -> StoryCard: ...
 
     async def write_draft(
-        self, story_card: StoryCard, *, conversation_id: str
+        self,
+        story_card: StoryCard,
+        *,
+        conversation_id: str,
+        context: dict[str, object] | None = None,
     ) -> Draft: ...

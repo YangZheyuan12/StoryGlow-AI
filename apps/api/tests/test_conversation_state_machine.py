@@ -5,7 +5,6 @@ from uuid import uuid4
 import pytest
 
 from app.agent.mock_gateway import MockAgentGateway
-from app.agent.policies import MAX_FOLLOW_UP_QUESTIONS
 from app.schemas import ErrorCode, Question, UIState, UserProfile
 from app.services.conversation import ConversationService
 from app.services.errors import DomainError
@@ -23,6 +22,7 @@ class CountingAgent(MockAgentGateway):
         *,
         answer_slots: list[str],
         conversation_id: str,
+        context=None,
         profile=None,
     ):
         self.analyze_calls += 1
@@ -30,6 +30,7 @@ class CountingAgent(MockAgentGateway):
             answers,
             answer_slots=answer_slots,
             conversation_id=conversation_id,
+            context=context,
             profile=profile,
         )
 
@@ -55,26 +56,26 @@ class CountingAgent(MockAgentGateway):
 
 
 @pytest.mark.asyncio
-async def test_question_state_allows_exactly_three_follow_up_questions() -> None:
+async def test_question_state_can_continue_past_three_follow_ups() -> None:
     repository = InMemoryConversationRepository()
     agent = CountingAgent()
     service = ConversationService(repository, agent)
     conversation = await service.create(uuid4())
 
-    for index in range(MAX_FOLLOW_UP_QUESTIONS + 1):
+    for index in range(4):
         conversation = await service.submit_turn(
             conversation.conversation_id,
             request_id=uuid4(),
             expected_version=conversation.version,
             answer=f"固定故事答案 {index + 1}",
         )
-        expected_state = (
-            UIState.QUESTION if index < MAX_FOLLOW_UP_QUESTIONS else UIState.REVIEW
-        )
-        assert conversation.ui_state is expected_state
+        assert conversation.ui_state is UIState.QUESTION
 
-    assert agent.follow_up_calls == MAX_FOLLOW_UP_QUESTIONS
-    assert agent.analyze_calls == MAX_FOLLOW_UP_QUESTIONS + 1
+    assert agent.follow_up_calls == 4
+    assert agent.analyze_calls == 4
+    conversation = await service.organize(
+        conversation.conversation_id, request_id=uuid4(), expected_version=conversation.version
+    )
     assert conversation.question is None
     assert conversation.story_card is not None
 

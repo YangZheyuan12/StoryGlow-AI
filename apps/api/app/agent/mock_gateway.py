@@ -1,10 +1,10 @@
 from __future__ import annotations
 
+import json
 import re
 from typing import ClassVar
 
 from app.agent.contracts import AnalyzeTurnData
-from app.agent.policies import MAX_FOLLOW_UP_QUESTIONS
 from app.schemas import (
     Draft,
     DraftVerification,
@@ -49,9 +49,7 @@ class MockAgentGateway:
         r"(觉得|感到|开心|高兴|紧张|感动|自豪|安心|遗憾|难过|害怕|幸福|满足|"
         r"有信心|更有自信)"
     )
-    _sensitive_pattern = re.compile(
-        r"(身份证|住址|手机号|电话是|1[3-9]\d{9}|\d{17}[\dXx])"
-    )
+    _sensitive_pattern = re.compile(r"(身份证|住址|手机号|电话是|1[3-9]\d{9}|\d{17}[\dXx])")
 
     async def opening_question(
         self, *, conversation_id: str, profile: UserProfile | None = None
@@ -69,6 +67,7 @@ class MockAgentGateway:
         answer_slots: list[str],
         conversation_id: str,
         profile: UserProfile | None = None,
+        context: dict[str, object] | None = None,
     ) -> AnalyzeTurnData:
         del conversation_id, profile
         normalized = [answer.strip() for answer in answers if answer.strip()]
@@ -107,15 +106,45 @@ class MockAgentGateway:
         if feeling is None:
             missing_slots.append(QuestionSlot.FEELING)
 
+        previous = None
+        if context and context.get("current_story_card_json"):
+            previous = StoryCard.model_validate_json(str(context["current_story_card_json"]))
+            history = json.loads(str(context["conversation_history_json"]))
+            last = history[-1]
+            event = previous.event
+            if (
+                context.get("intent") == "turn"
+                and last["role"] == "user"
+                and last["content"] != "这题先跳过。"
+            ):
+                event = (event + " " + last["content"])[-1000:]
+            action, result, feeling = previous.action, previous.result, previous.feeling
         facts = StoryCard(
-            title=self._make_title(event or "（待补充具体经历）"),
+            title=previous.title if previous else self._make_title(event or "（待补充具体经历）"),
             event=event or "（待补充具体经历）",
             action=action,
             result=result,
             feeling=feeling,
         )
+        reply = None
+        ready = None
+        if previous:
+            asked = {item["content"] for item in history if item["role"] == "assistant"}
+            prompts = [
+                "刚加入舞蹈队时，有没有哪个动作让您印象特别深？"
+                if "舞蹈" in event
+                else "当时身边还有谁？",
+                "那天有没有人对您说过一句至今还记得的话？",
+                "您还记得当时周围的声音或景色吗？",
+                "后来发生了什么让您意想不到的事？",
+                "现在回想起来，您最想留住什么？",
+            ]
+            reply = next((q for q in prompts if q not in asked), None)
+            ready = not reply
         return AnalyzeTurnData(
             facts=facts,
+            ready_to_generate=ready,
+            reply=reply,
             missing_slots=missing_slots,
             safety_flag="review" if self._sensitive_pattern.search(joined) else "safe",
         )
@@ -131,7 +160,7 @@ class MockAgentGateway:
         profile: UserProfile | None = None,
     ) -> Question:
         del answers, answer_slots, profile, conversation_id
-        if not 0 <= follow_up_index < MAX_FOLLOW_UP_QUESTIONS:
+        if follow_up_index < 0:
             raise ValueError("follow_up_index is outside the allowed range")
         if not analysis.missing_slots:
             raise ValueError("cannot compose a follow-up without a missing slot")
@@ -141,9 +170,7 @@ class MockAgentGateway:
         )
         return Question(slot=slot, text=self._questions[slot])
 
-    async def organize_story(
-        self, answers: list[str], *, conversation_id: str
-    ) -> StoryCard:
+    async def organize_story(self, answers: list[str], *, conversation_id: str) -> StoryCard:
         fallback_slots = [
             QuestionSlot.EVENT,
             QuestionSlot.ACTION,
@@ -159,7 +186,11 @@ class MockAgentGateway:
         return analysis.facts
 
     async def write_draft(
-        self, story_card: StoryCard, *, conversation_id: str
+        self,
+        story_card: StoryCard,
+        *,
+        conversation_id: str,
+        context: dict[str, object] | None = None,
     ) -> Draft:
         del conversation_id
         facts = (
@@ -175,9 +206,7 @@ class MockAgentGateway:
         )
 
     @staticmethod
-    def _first_for_slot(
-        by_slot: dict[QuestionSlot, list[str]], slot: QuestionSlot
-    ) -> str | None:
+    def _first_for_slot(by_slot: dict[QuestionSlot, list[str]], slot: QuestionSlot) -> str | None:
         values = by_slot.get(slot)
         return values[0] if values else None
 

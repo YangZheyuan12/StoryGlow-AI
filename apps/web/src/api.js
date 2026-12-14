@@ -7,6 +7,7 @@ const base = env.VITE_API_BASE_URL?.trim().replace(/\/$/, '')
 // 默认按后端实际导出的 openapi.json 对接；设为 legacy 时按立项 docx 的草案契约对接。
 const contract = env.VITE_API_CONTRACT?.trim().toLowerCase() === 'legacy' ? 'legacy' : 'openapi'
 export const usingMock = !base
+export const guestDemo = !usingMock && env.DEV && env.VITE_GUEST_DEMO === 'true'
 export const apiContract = contract
 const path = '/api/v1/conversations'
 
@@ -17,7 +18,7 @@ const timeouts = {
 }
 
 function authHeaders() {
-  const token = readToken()
+  const token = guestDemo ? null : readToken()
   return { 'X-Device-Id': deviceId(), ...(token ? { Authorization: `Bearer ${token}` } : {}) }
 }
 
@@ -151,6 +152,9 @@ export async function interact(id, input) {
   switch (input.command) {
     case 'skip':
       return request(`${conversationPath}/skip`, 'POST', body)
+    case 'back_to_card':
+    case 'continue_chat':
+      return request(`${conversationPath}/organize`, 'POST', { ...body, intent: input.command })
     case 'organize':
       return request(`${conversationPath}/organize`, 'POST', body)
     case 'edit_story_card':

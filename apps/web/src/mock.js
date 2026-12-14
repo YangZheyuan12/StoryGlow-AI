@@ -1,7 +1,7 @@
 import { createId } from './ids.js'
 
 const sessions = new Map()
-const limit = 3
+
 const questions = {
   event: '您想分享哪一件事？可以从一句话说起。',
   scene: '这件事里，您最记得哪个具体的瞬间？',
@@ -63,7 +63,6 @@ export function createMockConversation(profile) {
     question: { slot: 'event', text: opening },
     card: { title: '', event: '', action: null, result: null, feeling: null },
     draft: null,
-    questionCount: 0,
     asked: new Set(),
     slot: 'event',
     receipts: new Map(),
@@ -106,13 +105,14 @@ function review(session) {
   }
   session.phase = 'review'
   session.question = null
-  session.message = '请核对故事卡，确认无误后再生成短文。'
+  session.message = '故事卡已整理好，可以继续补充，也可以生成故事。'
+  session.messages.push({ role: 'guide', text: session.message })
 }
 
 function advance(session) {
-  const { card, asked, questionCount } = session
+  const { card, asked } = session
   const hasScene = sceneWord.test(card.event) || Boolean(card.action)
-  if (questionCount >= limit || (card.event && hasScene && card.feeling)) {
+  if (card.event && hasScene && card.feeling) {
     review(session)
     return
   }
@@ -121,12 +121,11 @@ function advance(session) {
     : ['scene', 'action', 'result']
   const slot = priorities.find(candidate => candidate && !asked.has(candidate))
   if (!slot) {
-    if (card.event) review(session)
+    review(session)
     return
   }
   session.slot = slot
   session.asked.add(slot)
-  session.questionCount += 1
   session.message = questions[slot]
   session.question = { slot, text: questions[slot] }
   session.messages.push({ role: 'guide', text: questions[slot] })
@@ -146,14 +145,39 @@ export function interactMock(id, input) {
   if (session.receipts.has(input.request_id)) return structuredClone(session.receipts.get(input.request_id))
   if (session.version !== input.version) throw error(409, '页面内容已更新，请刷新后重试。')
 
-  if (session.phase === 'question' && input.input_type === 'text') {
+  if (session.phase !== 'complete' && input.input_type === 'text') {
     if (!input.content?.trim()) throw error(422, '请先输入您想说的话。')
     const content = input.content.trim()
+    if (session.draft) session.messages.push({ role: 'draft', text: session.draft.content })
+    session.draft = null
     session.messages.push({ role: 'user', text: content })
-    collect(session, content)
-    advance(session)
+    if (session.phase === 'question') {
+      collect(session, content)
+      advance(session)
+    } else {
+      session.card.event += ' ' + content
+      review(session)
+    }
   } else if (input.input_type === 'command') {
     switch (input.command) {
+      case 'back_to_card':
+        if (session.phase !== 'draft') throw error(409, '请先打开短文。')
+        if (session.draft) session.messages.push({ role: 'draft', text: session.draft.content })
+        session.draft = null
+        session.phase = 'review'
+        session.message = '可以修改故事卡，或继续聊聊。'
+        break
+      case 'continue_chat': {
+        if (session.phase !== 'review') throw error(409, '请先打开故事卡。')
+        const slot = ['scene', 'action', 'result', 'feeling'].find(key => !session.asked.has(key)) || 'event'
+        session.phase = 'question'
+        session.slot = slot
+        session.asked.add(slot)
+        session.message = slot === 'event' ? '还有哪段对话或哪个画面是您想留下的？' : questions[slot]
+        session.question = { slot, text: session.message }
+        session.messages.push({ role: 'guide', text: session.message })
+        break
+      }
       case 'skip':
         if (session.phase !== 'question') throw error(409, '当前没有可以跳过的问题。')
         session.asked.add(session.slot)

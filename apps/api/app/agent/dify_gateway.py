@@ -57,11 +57,13 @@ class DifyAgentGateway:
         answer_slots: list[str],
         conversation_id: str,
         profile: UserProfile | None = None,
+        context: dict[str, object] | None = None,
     ) -> AnalyzeTurnData:
         return await self._execute(
             task=WorkflowTask.ANALYZE_TURN,
             conversation_id=conversation_id,
             inputs={
+                **(context or {}),
                 "answers_json": json.dumps(answers, ensure_ascii=False),
                 "answer_slots_json": json.dumps(answer_slots, ensure_ascii=False),
                 "profile_json": profile.model_dump_json(by_alias=True) if profile else "null",
@@ -95,16 +97,9 @@ class DifyAgentGateway:
             },
             output_model=ComposeQuestionData,
         )
-        if data.question.slot not in analysis.missing_slots:
-            raise DifyOutputError(
-                "question_slot_invalid",
-                "Dify returned a question for a slot that is already complete",
-            )
         return data.question
 
-    async def organize_story(
-        self, answers: list[str], *, conversation_id: str
-    ) -> StoryCard:
+    async def organize_story(self, answers: list[str], *, conversation_id: str) -> StoryCard:
         fallback_slots = [
             QuestionSlot.EVENT,
             QuestionSlot.ACTION,
@@ -120,19 +115,31 @@ class DifyAgentGateway:
         return data.facts
 
     async def write_draft(
-        self, story_card: StoryCard, *, conversation_id: str
+        self,
+        story_card: StoryCard,
+        *,
+        conversation_id: str,
+        context: dict[str, object] | None = None,
     ) -> Draft:
         story_card_json = story_card.model_dump_json()
         written = await self._execute(
             task=WorkflowTask.WRITE_DRAFT,
             conversation_id=conversation_id,
-            inputs={"story_card_json": story_card_json, "style": "concise_social_post"},
+            inputs={
+                **(context or {}),
+                "story_card_json": story_card_json,
+                "style": "concise_social_post",
+            },
             output_model=WriteDraftData,
         )
         verified = await self._execute(
             task=WorkflowTask.VERIFY_DRAFT,
             conversation_id=conversation_id,
-            inputs={"story_card_json": story_card_json, "draft": written.content},
+            inputs={
+                **(context or {}),
+                "story_card_json": story_card_json,
+                "draft": written.content,
+            },
             output_model=VerifyDraftData,
         )
         return Draft(content=written.content, verification=verified)
@@ -168,7 +175,9 @@ class DifyAgentGateway:
                 raise DifyOutputError("task_mismatch", "Dify returned the wrong task output")
             if not envelope.ok:
                 code = envelope.error.code if envelope.error is not None else "workflow_error"
-                message = envelope.error.message if envelope.error is not None else "Workflow failed"
+                message = (
+                    envelope.error.message if envelope.error is not None else "Workflow failed"
+                )
                 raise DifyOutputError(code, message)
             data = output_model.model_validate(envelope.data)
         except ValidationError as exc:
