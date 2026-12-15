@@ -12,6 +12,8 @@ class AgentGateway(Protocol):
     The selected implementation can change without changing HTTP routes or response contracts.
     """
 
+    def story_completed(self, conversation_id: str) -> None: ...
+
     async def opening_question(
         self, *, conversation_id: str, profile: UserProfile | None = None
     ) -> Question: ...
@@ -33,6 +35,7 @@ class AgentGateway(Protocol):
         answers: list[str],
         answer_slots: list[str],
         analysis: AnalyzeTurnData,
+        context: dict[str, object] | None = None,
         conversation_id: str,
         profile: UserProfile | None = None,
     ) -> Question: ...

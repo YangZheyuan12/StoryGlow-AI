@@ -91,14 +91,16 @@ Set-Location apps/api
 
 ## 切换到 Dify
 
-Dify 模式必须同时使用 PostgreSQL。先导入 `dify/workflows` 中的四个 YAML，发布后
-在本地 `.env` 填入四个任务 API Key，再设置：
+本地开发可以用内存存储，生产环境使用 PostgreSQL。发布团队的四分支统一工作流后，
+在本地 `.env` 中填写该应用的 `DIFY_API_KEY`，清空四个任务专用密钥，再设置以下参数。
 
 ```dotenv
-STORAGE_BACKEND=postgres
 AGENT_BACKEND=dify
+DIFY_WORKFLOW_MODE=four_branch
 ```
 
+默认使用独立追问。旧版合并追问工作流需使用对应密钥和 `three_branch`。
+模板默认启用模拟模式。线上配置、验证和回退见[阿里云部署说明](docs/deployment-aliyun.md)。
 密钥只能保存在本地 `.env` 或部署平台密钥管理中，不得提交。Dify 暂时不可用
 时，将 `AGENT_BACKEND` 改回 `mock` 并重启 API，前端接口不变。
 

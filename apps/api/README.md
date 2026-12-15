@@ -130,21 +130,19 @@ pytest -q -m integration
 ## Phase 5 Dify Agent integration
 
 The HTTP API and `ConversationService` use the same `AgentGateway` contract in both modes. Mock mode
-remains the default. To enable Dify, first import and publish the four files in
-`../../dify/workflows`, then configure PostgreSQL and the task API keys:
+remains the default. For production, publish the unified four-branch workflow and configure
+the server environment as described in [the deployment guide](../../docs/deployment-aliyun.md).
 
 ```dotenv
 STORAGE_BACKEND=postgres
 AGENT_BACKEND=dify
-DIFY_ANALYZE_TURN_API_KEY=app-...
-DIFY_COMPOSE_QUESTION_API_KEY=app-...
-DIFY_WRITE_DRAFT_API_KEY=app-...
-DIFY_VERIFY_DRAFT_API_KEY=app-...
+DIFY_API_KEY=app-...
+DIFY_WORKFLOW_MODE=four_branch
 DIFY_WORKFLOW_VERSION=1.0.0
 ```
 
-`DIFY_API_KEY` can be used as a fallback for every task when a deployment exposes one combined
-router workflow. Task-specific keys take precedence.
+Leave task-specific keys empty for unified routing. They override the shared key and select
+legacy per-task inputs. Use `three_branch` with the matching combined-question workflow key.
 
 The backend calls Dify's blocking Workflow endpoint with a 20-second timeout by default and retries
 retryable failures once. Configure this with `DIFY_TIMEOUT_SECONDS`, `DIFY_MAX_RETRIES`, and

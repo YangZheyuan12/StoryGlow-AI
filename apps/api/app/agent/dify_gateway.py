@@ -19,6 +19,7 @@ from app.agent.contracts import (
 from app.agent.dify_client import DifyClient
 from app.agent.errors import AgentGatewayError, DifyOutputError
 from app.agent.run_recorder import WorkflowRunRecorder, WorkflowRunStatus
+from app.agent.usage import CallUsage, UsageLog
 from app.schemas import Draft, Question, QuestionSlot, StoryCard, UserProfile
 
 OutputModel = TypeVar("OutputModel", bound=BaseModel)
@@ -32,6 +33,7 @@ class DifyAgentGateway:
         *,
         workflow_version: str = AGENT_WORKFLOW_VERSION,
     ) -> None:
+        self._usage = UsageLog()
         self._client = client
         self._recorder = recorder
         self._workflow_version = workflow_version
@@ -78,6 +80,7 @@ class DifyAgentGateway:
         answers: list[str],
         answer_slots: list[str],
         analysis: AnalyzeTurnData,
+        context: dict[str, object] | None = None,
         conversation_id: str,
         profile: UserProfile | None = None,
     ) -> Question:
@@ -85,6 +88,7 @@ class DifyAgentGateway:
             task=WorkflowTask.COMPOSE_QUESTION,
             conversation_id=conversation_id,
             inputs={
+                **(context or {}),
                 "answers_json": json.dumps(answers, ensure_ascii=False),
                 "answer_slots_json": json.dumps(answer_slots, ensure_ascii=False),
                 "follow_up_index": follow_up_index,
@@ -144,6 +148,9 @@ class DifyAgentGateway:
         )
         return Draft(content=written.content, verification=verified)
 
+    def story_completed(self, conversation_id: str) -> None:
+        self._usage.summary(conversation_id, completed=True)
+
     async def aclose(self) -> None:
         await self._client.aclose()
 
@@ -163,12 +170,16 @@ class DifyAgentGateway:
             input_summary=self._input_summary(inputs),
             workflow_version=self._workflow_version,
         )
+        usage = CallUsage()
+        status = "interrupted"
+        ready = verification = None
         started = monotonic()
         try:
             raw_output = await self._client.run(
                 task=task,
                 inputs={**inputs, "schema_version": self._workflow_version},
                 user=conversation_id,
+                usage=usage,
             )
             envelope = AgentOutputEnvelope.model_validate(raw_output)
             if envelope.task is not task:
@@ -180,13 +191,32 @@ class DifyAgentGateway:
                 )
                 raise DifyOutputError(code, message)
             data = output_model.model_validate(envelope.data)
+            status = "succeeded"
+            if isinstance(data, AnalyzeTurnData):
+                ready = data.ready_to_generate
+            if isinstance(data, VerifyDraftData):
+                verification = data.status.value
         except ValidationError as exc:
+            status = "output_invalid"
             error = DifyOutputError("output_invalid", "Dify output failed schema validation")
             await self._finish(run_id, started, WorkflowRunStatus.FAILED, error.code)
             raise error from exc
         except AgentGatewayError as exc:
+            # Envelope error codes may contain model-generated free text.
+            status = "output_error" if isinstance(exc, DifyOutputError) else exc.code
             await self._finish(run_id, started, WorkflowRunStatus.FAILED, exc.code)
             raise
+        finally:
+            self._usage.record(
+                conversation_id,
+                task,
+                inputs.get("intent"),
+                usage,
+                monotonic() - started,
+                status,
+                ready,
+                verification,
+            )
 
         await self._finish(run_id, started, WorkflowRunStatus.SUCCEEDED, None)
         return data

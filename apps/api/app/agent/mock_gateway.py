@@ -51,6 +51,9 @@ class MockAgentGateway:
     )
     _sensitive_pattern = re.compile(r"(身份证|住址|手机号|电话是|1[3-9]\d{9}|\d{17}[\dXx])")
 
+    def story_completed(self, conversation_id: str) -> None:
+        """Local mock runs do not consume Dify tokens."""
+
     async def opening_question(
         self, *, conversation_id: str, profile: UserProfile | None = None
     ) -> Question:
@@ -156,6 +159,7 @@ class MockAgentGateway:
         answers: list[str],
         answer_slots: list[str],
         analysis: AnalyzeTurnData,
+        context: dict[str, object] | None = None,
         conversation_id: str,
         profile: UserProfile | None = None,
     ) -> Question:

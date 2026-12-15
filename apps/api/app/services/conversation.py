@@ -51,7 +51,10 @@ def serialized_mutation[**P, R](
 
 
 class ConversationService:
-    def __init__(self, repository: ConversationRepository, agent: AgentGateway) -> None:
+    def __init__(
+        self, repository: ConversationRepository, agent: AgentGateway, *, separate_questions: bool = False
+    ) -> None:
+        self._separate_questions = separate_questions
         self._repository = repository
         self._agent = agent
         self._creation_requests: dict[str, str] = {}
@@ -214,7 +217,13 @@ class ConversationService:
         if cached is not None:
             return cached
 
-        if intent == "continue_chat":
+        if intent == "continue_chat" and self._separate_questions:
+            # Resume from the saved edits without extracting the same facts again.
+            analysis = AnalyzeTurnData(
+                facts=conversation.story_card, ready_to_generate=False, safety_flag="safe"
+            )
+            await self._advance_from_analysis(conversation, analysis, resume=True)
+        elif intent == "continue_chat":
             analysis = await self._analyze(conversation, intent=intent)
             # Asking for a new prompt is not a new fact or a card edit.
             analysis = analysis.model_copy(
@@ -333,7 +342,9 @@ class ConversationService:
 
         conversation.ui_state = UIState.COMPLETE
         conversation.message = "故事已经完成。"
-        return await self._commit(conversation, request_id, action="complete")
+        response = await self._commit(conversation, request_id, action="complete")
+        self._agent.story_completed(conversation_id)
+        return response
 
     @staticmethod
     def _context(conversation: Conversation) -> dict[str, object]:
@@ -380,17 +391,26 @@ class ConversationService:
             )
             return
 
-        if analysis.reply:
+        # In four-branch mode reply is an acknowledgement, not a question.
+        if not self._separate_questions and analysis.reply:
             question = Question(
                 slot=next(iter(missing_slots), QuestionSlot.EVENT), text=analysis.reply
             )
-        elif missing_slots and not resume:
+        elif self._separate_questions or (missing_slots and not resume):
+            extra = {}
+            if self._separate_questions:
+                extra["context"] = {
+                    **self._context(conversation),
+                    "intent": "continue_chat" if resume else "turn",
+                    "skipped_slots": [slot.value for slot in conversation.skipped_slots],
+                }
             question = await self._agent_call(
                 self._agent.follow_up_question(
                     conversation.follow_up_count,
                     answers=conversation.answers,
                     answer_slots=[slot.value for slot in conversation.answer_slots],
                     analysis=effective_analysis,
+                    **extra,
                     profile=conversation.profile,
                     conversation_id=conversation.conversation_id,
                 )

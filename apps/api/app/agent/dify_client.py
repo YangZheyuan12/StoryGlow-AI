@@ -9,6 +9,7 @@ from pydantic import ValidationError
 
 from app.agent.contracts import DifyBlockingResponse, WorkflowTask
 from app.agent.errors import DifyOutputError, DifyRequestError
+from app.agent.usage import CallUsage
 
 
 class DifyClient:
@@ -41,6 +42,7 @@ class DifyClient:
         task: WorkflowTask,
         inputs: dict[str, object],
         user: str,
+        usage: CallUsage | None = None,
     ) -> dict[str, Any]:
         api_key = self._api_keys.get(task)
         if not api_key:
@@ -51,13 +53,23 @@ class DifyClient:
 
         for attempt in range(self._max_retries + 1):
             try:
+                if usage is not None:
+                    usage.attempts += 1
                 response = await self._client.post(
                     "workflows/run",
                     headers={"Authorization": f"Bearer {api_key}"},
                     json={"inputs": inputs, "response_mode": "blocking", "user": user},
                 )
                 response.raise_for_status()
-                body = DifyBlockingResponse.model_validate(response.json())
+                raw = response.json()
+                body = DifyBlockingResponse.model_validate(raw)
+                if usage is not None:
+                    usage.remote_id = body.workflow_run_id or body.data.id
+                    usage.workflow_id = body.data.workflow_id
+                    usage.remote_seconds = body.data.elapsed_time
+                    tokens = raw["data"].get("total_tokens")
+                    if type(tokens) is int and tokens >= 0:
+                        usage.tokens = tokens
                 if body.data.status != "succeeded":
                     raise DifyRequestError(
                         "workflow_failed", body.data.error or "Dify workflow failed"

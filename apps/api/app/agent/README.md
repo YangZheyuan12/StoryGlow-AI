@@ -4,10 +4,10 @@ AI generation is implemented in Dify, while this package owns deterministic rule
 
 - validate Dify input and output
 - analyze supported facts and missing slots before every state transition
-- enforce the maximum of three follow-up questions
+- route follow-ups according to workflow mode and readiness
 - require story-card confirmation before drafting
 - prevent duplicate requests and stale-page updates
-- keep confirmed facts as the only source for the final draft
+- provide the confirmed card and conversation history for drafting and verification
 - apply timeout, retry, fallback, and logging policies
 
 Suggested modules:
@@ -30,11 +30,12 @@ PostgreSQL, Dify, or network access.
 
 ## Dify mode
 
-`DifyAgentGateway` implements the same interface with four versioned workflows. `DifyClient` uses
+`DifyAgentGateway` implements the same interface with a unified router or legacy workflows. `DifyClient` uses
 the blocking Workflow API, server-side bearer keys, a configured timeout, and bounded retries.
 Every returned JSON envelope and task payload is validated before the conversation can advance.
-`analyze_turn` receives both the answers and their question-slot labels. Its `missing_slots` output
-controls whether the service calls `compose_question` or advances to story-card review.
+`analyze_turn` receives both the answers and their question-slot labels. By default,
+`ready_to_generate=false` triggers a separate `compose_question` call unless safety review
+takes priority. Use `DIFY_WORKFLOW_MODE=three_branch` for combined analysis and questions.
 
 Each run starts and finishes a `workflow_runs` record through the recorder interface. Input
 summaries contain only field names and sizes, not the user's story text. A failed request or invalid

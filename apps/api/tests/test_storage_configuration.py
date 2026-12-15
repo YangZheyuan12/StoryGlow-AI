@@ -6,6 +6,13 @@ from app.main import create_app
 from app.services.repositories import InMemoryConversationRepository
 
 
+def test_dify_defaults_to_separate_questions_and_supports_legacy_mode(monkeypatch) -> None:
+    monkeypatch.delenv("DIFY_WORKFLOW_MODE", raising=False)
+    assert Settings(_env_file=None).dify_workflow_mode == "four_branch"
+    monkeypatch.setenv("DIFY_WORKFLOW_MODE", "three_branch")
+    assert Settings(_env_file=None).dify_workflow_mode == "three_branch"
+
+
 def test_memory_storage_is_the_safe_default() -> None:
     settings = Settings(_env_file=None)
 
