@@ -64,7 +64,7 @@ def test_blank_answer_is_rejected() -> None:
 def test_state_rejects_an_action_from_another_state() -> None:
     payload = load_example("review-response.json")
     assert isinstance(payload, dict)
-    payload["actions"] = [{"type": "submit", "label": "提交"}]
+    payload["actions"] = [{"type": "finish", "label": "完成"}]
 
     with pytest.raises(ValidationError):
         ConversationResponse.model_validate(payload)

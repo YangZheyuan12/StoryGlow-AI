@@ -233,6 +233,61 @@ async def test_draft_is_written_then_verified_by_separate_workflows() -> None:
 
 
 @pytest.mark.asyncio
+async def test_unified_workflow_round_trip() -> None:
+    event = "我参加了社区舞蹈课。"
+    card = StoryCard(title="舞蹈课", event=event)
+    calls = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/v1/workflows/run"
+        assert request.headers["authorization"] == "Bearer shared"
+        inputs = json.loads(request.content)["inputs"]
+        assert set(inputs) == {"task", "payload_json", "schema_version"}
+        assert inputs["schema_version"] == "1.0.0"
+        task = WorkflowTask(inputs["task"])
+        calls.append(task)
+        payload = json.loads(inputs["payload_json"])
+        if task in (WorkflowTask.ANALYZE_TURN, WorkflowTask.COMPOSE_QUESTION):
+            assert payload["answers"] == [event]
+        else:
+            assert payload["story_card"] == card.model_dump()
+        if task == WorkflowTask.ANALYZE_TURN:
+            data = {"facts": card.model_dump(), "missing_slots": ["action"], "safety_flag": "safe"}
+        elif task == WorkflowTask.COMPOSE_QUESTION:
+            assert payload["follow_up_index"] == 0
+            assert payload["missing_slots"] == ["action"]
+            data = {"question": {"slot": "action", "text": "您做了什么？"}}
+        elif task == WorkflowTask.WRITE_DRAFT:
+            assert payload["style"] == "concise_social_post"
+            data = {"content": event}
+        else:
+            assert payload["draft"] == event
+            data = {"status": "needs_revision", "issues": ["测试核查结果"]}
+        return dify_response(envelope(task, data))
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(handler), base_url="https://dify.test/v1/"
+    ) as http_client:
+        client = DifyClient(
+            base_url="https://dify.test/v1",
+            api_keys=dict.fromkeys(WorkflowTask, "shared"),
+            unified_tasks=frozenset(WorkflowTask),
+            timeout_seconds=1,
+            max_retries=0,
+            retry_backoff_seconds=0,
+            http_client=http_client,
+        )
+        gateway = DifyAgentGateway(client, InMemoryWorkflowRunRecorder())
+        analysis = await gateway.analyze_turn([event], answer_slots=["event"], conversation_id="c")
+        await gateway.follow_up_question(
+            0, answers=[event], answer_slots=["event"], analysis=analysis, conversation_id="c"
+        )
+        draft = await gateway.write_draft(analysis.facts, conversation_id="c")
+    assert draft.verification.status == "needs_revision"
+    assert calls == list(WorkflowTask)
+
+
+@pytest.mark.asyncio
 async def test_natural_language_only_output_is_rejected() -> None:
     async def handler(_: httpx.Request) -> httpx.Response:
         return httpx.Response(
@@ -256,3 +311,81 @@ async def test_natural_language_only_output_is_rejected() -> None:
     run = next(iter(recorder.runs.values()))
     assert run.status is WorkflowRunStatus.FAILED
     assert run.error_code == "output_not_json"
+
+
+@pytest.mark.asyncio
+async def test_continuous_unified_chat_and_revision() -> None:
+    from uuid import uuid4
+
+    from app.services.conversation import ConversationService
+    from app.services.repositories import InMemoryConversationRepository
+
+    calls = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        inputs = json.loads(request.content)["inputs"]
+        task = WorkflowTask(inputs["task"])
+        payload = json.loads(inputs["payload_json"])
+        calls.append((task, payload))
+        history = payload["conversation_history"]
+        assert history[0]["role"] == "assistant"
+        if task == WorkflowTask.ANALYZE_TURN:
+            if payload["intent"] == "continue_chat":
+                assert history[-1]["role"] == "assistant"
+                return dify_response(envelope(task, {
+                    "facts": payload["current_story_card"],
+                    "ready_to_generate": False, "reply": "当时谁陪着您？", "safety_flag": "safe",
+                }))
+            assert history[-1]["role"] == "user"
+            ready = len(payload["answers"]) >= 5
+            data = {
+                "facts": {"title": "故乡", "event": history[-1]["content"]},
+                "ready_to_generate": ready,
+                "reply": "已经整理好了。" if ready else "还记得什么？",
+                "safety_flag": "safe",
+            }
+        elif task == WorkflowTask.WRITE_DRAFT:
+            data = {"content": payload["story_card"]["event"]}
+        else:
+            assert task == WorkflowTask.VERIFY_DRAFT
+            assert history == calls[-2][1]["conversation_history"]
+            data = {"status": "passed", "issues": []}
+        return dify_response(envelope(task, data))
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(handler), base_url="https://dify.test/v1/"
+    ) as http_client:
+        client = DifyClient(
+            base_url="https://dify.test/v1",
+            api_keys=dict.fromkeys(WorkflowTask, "shared"),
+            unified_tasks=frozenset(WorkflowTask),
+            timeout_seconds=1, max_retries=0, retry_backoff_seconds=0, http_client=http_client,
+        )
+        service = ConversationService(InMemoryConversationRepository(),
+            DifyAgentGateway(client, InMemoryWorkflowRunRecorder()))
+        state = await service.create(uuid4())
+
+        async def change(method, **kwargs):
+            nonlocal state
+            state = await method(state.conversation_id, request_id=uuid4(), expected_version=state.version, **kwargs)
+
+        for i in range(4):
+            await change(service.submit_turn, answer=f"片段{i}")
+            assert state.ui_state == "question"
+        await change(service.submit_turn, answer="南京")
+        assert state.ui_state == "review"
+        await change(service.organize, intent="continue_chat")
+        assert state.ui_state == "question"
+        assert state.question.text == "当时谁陪着您？"
+        assert state.story_card.event == "南京"
+        await change(service.submit_turn, answer="苏州")
+        assert calls[-1][1]["current_story_card"]["event"] == "南京"
+        await change(service.confirm_story_card)
+        await change(service.generate_draft)
+        assert state.draft.content == "苏州"
+        await change(service.submit_turn, answer="杭州")
+        assert state.draft is None
+        assert calls[-1][1]["conversation_history"][-2] == {"role": "draft", "content": "苏州"}
+        await change(service.confirm_story_card)
+        await change(service.generate_draft)
+        assert state.draft.content == "杭州"

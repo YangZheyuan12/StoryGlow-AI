@@ -1,0 +1,104 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "data": {
+      "additionalProperties": false,
+      "properties": {
+        "facts": {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "event": {
+              "type": "string"
+            },
+            "feeling": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "result": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "title": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "title",
+            "event",
+            "action",
+            "result",
+            "feeling"
+          ],
+          "type": "object"
+        },
+        "missing_slots": {
+          "items": {
+            "enum": [
+              "event",
+              "scene",
+              "action",
+              "result",
+              "feeling"
+            ],
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "safety_flag": {
+          "enum": [
+            "safe",
+            "review"
+          ],
+          "type": "string"
+        },
+        "ready_to_generate": {
+          "type": "boolean"
+        },
+        "reply": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "facts",
+        "missing_slots",
+        "safety_flag",
+        "ready_to_generate",
+        "reply"
+      ],
+      "type": "object"
+    },
+    "error": {
+      "type": "null"
+    },
+    "ok": {
+      "type": "boolean"
+    },
+    "schema_version": {
+      "type": "string"
+    },
+    "task": {
+      "enum": [
+        "analyze_turn"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "schema_version",
+    "ok",
+    "task",
+    "data",
+    "error"
+  ],
+  "type": "object"
+}

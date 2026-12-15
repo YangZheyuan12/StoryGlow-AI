@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from enum import StrEnum
-from typing import Self
+from typing import Literal, Self
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -44,12 +44,12 @@ class ActionType(StrEnum):
 
 
 ALLOWED_ACTIONS: dict[UIState, frozenset[ActionType]] = {
-    UIState.QUESTION: frozenset(
-        {ActionType.SUBMIT, ActionType.SKIP, ActionType.ORGANIZE}
+    UIState.QUESTION: frozenset({ActionType.SUBMIT, ActionType.SKIP, ActionType.ORGANIZE}),
+    UIState.REVIEW: frozenset(
+        {ActionType.SUBMIT, ActionType.EDIT_STORY_CARD, ActionType.CONFIRM_STORY_CARD}
     ),
-    UIState.REVIEW: frozenset({ActionType.EDIT_STORY_CARD, ActionType.CONFIRM_STORY_CARD}),
     UIState.DRAFT: frozenset(
-        {ActionType.GENERATE_DRAFT, ActionType.REGENERATE, ActionType.FINISH}
+        {ActionType.SUBMIT, ActionType.GENERATE_DRAFT, ActionType.REGENERATE, ActionType.FINISH}
     ),
     UIState.COMPLETE: frozenset({ActionType.RESTART}),
 }
@@ -90,12 +90,14 @@ class AvailableAction(ContractModel):
 
 class MessageRole(StrEnum):
     GUIDE = "guide"
+    DRAFT = "draft"
+    EDIT = "edit"
     USER = "user"
 
 
 class ConversationMessage(ContractModel):
     role: MessageRole
-    text: str = Field(min_length=1, max_length=5000)
+    text: str = Field(min_length=1, max_length=30000)
 
 
 class UserProfile(ContractModel):
@@ -187,7 +189,7 @@ class SubmitTurnRequest(MutationRequest):
 
 
 class OrganizeConversationRequest(MutationRequest):
-    pass
+    intent: Literal["organize", "continue_chat", "back_to_card"] = "organize"
 
 
 class SkipQuestionRequest(MutationRequest):

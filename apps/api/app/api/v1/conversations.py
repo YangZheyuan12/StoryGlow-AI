@@ -113,6 +113,7 @@ async def organize_conversation(
 ) -> ConversationResponse:
     return await service.organize(
         conversation_id,
+        intent=body.intent,
         request_id=body.request_id,
         expected_version=body.expected_version,
     )

@@ -9,6 +9,7 @@ from app.agent.contracts import AGENT_WORKFLOW_VERSION, WorkflowTask
 from app.agent.dify_client import DifyClient
 from app.agent.dify_gateway import DifyAgentGateway
 from app.agent.mock_gateway import MockAgentGateway
+from app.agent.run_recorder import InMemoryWorkflowRunRecorder
 from app.api.errors import register_error_handlers
 from app.api.v1.router import router as v1_router
 from app.core import Settings, get_settings
@@ -48,7 +49,10 @@ def create_app(
     if conversation_service is None:
         raw_keys: dict[str, str] = {}
         if configured_settings.agent_backend == "dify":
-            if configured_settings.storage_backend != "postgres":
+            if (
+                configured_settings.storage_backend != "postgres"
+                and configured_settings.app_env.lower() != "development"
+            ):
                 raise RuntimeError("AGENT_BACKEND=dify requires STORAGE_BACKEND=postgres")
             if configured_settings.dify_workflow_version != AGENT_WORKFLOW_VERSION:
                 raise RuntimeError(
@@ -73,17 +77,22 @@ def create_app(
             quota_repository = InMemoryQuotaRepository()
 
         if configured_settings.agent_backend == "dify":
-            assert session_factory is not None
             client = DifyClient(
                 base_url=configured_settings.dify_base_url,
                 api_keys={WorkflowTask(name): value for name, value in raw_keys.items()},
+                unified_tasks=frozenset(
+                    WorkflowTask(name) for name, key in raw_keys.items()
+                    if key == configured_settings.dify_api_key
+                ),
                 timeout_seconds=configured_settings.dify_timeout_seconds,
                 max_retries=configured_settings.dify_max_retries,
                 retry_backoff_seconds=configured_settings.dify_retry_backoff_seconds,
             )
             dify_gateway = DifyAgentGateway(
                 client,
-                PostgresWorkflowRunRecorder(session_factory),
+                PostgresWorkflowRunRecorder(session_factory)
+                if session_factory is not None
+                else InMemoryWorkflowRunRecorder(),
                 workflow_version=configured_settings.dify_workflow_version,
             )
             agent = dify_gateway

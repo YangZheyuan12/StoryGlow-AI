@@ -283,7 +283,7 @@
             "$ref": "#/components/schemas/MessageRole"
           },
           "text": {
-            "maxLength": 5000,
+            "maxLength": 30000,
             "minLength": 1,
             "title": "Text",
             "type": "string"
@@ -630,6 +630,8 @@
       "MessageRole": {
         "enum": [
           "guide",
+          "draft",
+          "edit",
           "user"
         ],
         "title": "MessageRole",
@@ -642,6 +644,16 @@
             "minimum": 1.0,
             "title": "Expected Version",
             "type": "integer"
+          },
+          "intent": {
+            "default": "organize",
+            "enum": [
+              "organize",
+              "continue_chat",
+              "back_to_card"
+            ],
+            "title": "Intent",
+            "type": "string"
           },
           "request_id": {
             "format": "uuid",
