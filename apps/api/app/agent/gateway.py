@@ -2,7 +2,8 @@ from __future__ import annotations
 
 from typing import Protocol
 
-from app.schemas import Draft, Question, StoryCard
+from app.agent.contracts import AnalyzeTurnData
+from app.schemas import Draft, Question, StoryCard, UserProfile
 
 
 class AgentGateway(Protocol):
@@ -11,20 +12,37 @@ class AgentGateway(Protocol):
     The selected implementation can change without changing HTTP routes or response contracts.
     """
 
-    async def opening_question(self, *, conversation_id: str) -> Question: ...
+    async def opening_question(
+        self, *, conversation_id: str, profile: UserProfile | None = None
+    ) -> Question: ...
+
+    async def analyze_turn(
+        self,
+        answers: list[str],
+        *,
+        answer_slots: list[str],
+        conversation_id: str,
+        profile: UserProfile | None = None,
+        context: dict[str, object] | None = None,
+    ) -> AnalyzeTurnData: ...
 
     async def follow_up_question(
         self,
         follow_up_index: int,
         *,
         answers: list[str],
+        answer_slots: list[str],
+        analysis: AnalyzeTurnData,
         conversation_id: str,
+        profile: UserProfile | None = None,
     ) -> Question: ...
 
-    async def organize_story(
-        self, answers: list[str], *, conversation_id: str
-    ) -> StoryCard: ...
+    async def organize_story(self, answers: list[str], *, conversation_id: str) -> StoryCard: ...
 
     async def write_draft(
-        self, story_card: StoryCard, *, conversation_id: str
+        self,
+        story_card: StoryCard,
+        *,
+        conversation_id: str,
+        context: dict[str, object] | None = None,
     ) -> Draft: ...

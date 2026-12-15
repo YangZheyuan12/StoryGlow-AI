@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from asyncio import Lock
 from copy import deepcopy
+from datetime import UTC, datetime
 from typing import Protocol
 
 from app.schemas import ConversationResponse
@@ -29,6 +30,10 @@ class ConversationRepository(Protocol):
 
     async def save(self, conversation: Conversation, interaction: InteractionRecord) -> None: ...
 
+    async def list_for_user(self, user_id: str) -> list[Conversation]: ...
+
+    async def delete_for_user(self, user_id: str) -> None: ...
+
 
 class InMemoryConversationRepository:
     """Process-local repository used until PostgreSQL is introduced."""
@@ -48,6 +53,9 @@ class InMemoryConversationRepository:
                 return deepcopy(self._items[existing_id])
             if conversation.conversation_id in self._items:
                 raise ValueError("conversation already exists")
+            now = datetime.now(UTC)
+            conversation.created_at = now
+            conversation.updated_at = now
             self._items[conversation.conversation_id] = deepcopy(conversation)
             self._creation_requests[conversation.creation_request_id] = (
                 conversation.conversation_id
@@ -70,5 +78,21 @@ class InMemoryConversationRepository:
                 raise DuplicateRequestResult(cached.model_copy(deep=True))
             if current.version != conversation.version - 1:
                 raise ConcurrentUpdateError(current.version)
+            conversation.updated_at = datetime.now(UTC)
             self._items[conversation.conversation_id] = deepcopy(conversation)
             self._interactions[conversation.conversation_id].append(deepcopy(interaction))
+
+    async def list_for_user(self, user_id: str) -> list[Conversation]:
+        async with self._lock:
+            owned = [item for item in self._items.values() if item.user_id == user_id]
+            owned.sort(key=lambda item: item.updated_at or datetime.min.replace(tzinfo=UTC))
+            return [deepcopy(item) for item in reversed(owned)]
+
+    async def delete_for_user(self, user_id: str) -> None:
+        async with self._lock:
+            for conversation_id in [
+                key for key, item in self._items.items() if item.user_id == user_id
+            ]:
+                item = self._items.pop(conversation_id)
+                self._creation_requests.pop(item.creation_request_id, None)
+                self._interactions.pop(conversation_id, None)

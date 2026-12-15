@@ -19,7 +19,7 @@ from app.agent.contracts import (
 from app.agent.dify_client import DifyClient
 from app.agent.errors import AgentGatewayError, DifyOutputError
 from app.agent.run_recorder import WorkflowRunRecorder, WorkflowRunStatus
-from app.schemas import Draft, Question, QuestionSlot, StoryCard
+from app.schemas import Draft, Question, QuestionSlot, StoryCard, UserProfile
 
 OutputModel = TypeVar("OutputModel", bound=BaseModel)
 
@@ -36,13 +36,39 @@ class DifyAgentGateway:
         self._recorder = recorder
         self._workflow_version = workflow_version
 
-    async def opening_question(self, *, conversation_id: str) -> Question:
+    async def opening_question(
+        self, *, conversation_id: str, profile: UserProfile | None = None
+    ) -> Question:
         # The opening prompt is a deterministic product rule. Keeping it local also avoids
         # creating a workflow_run that references a conversation before that row exists.
         del conversation_id
+        text = "请讲一段您想记录的经历。"
+        if profile and profile.hobbies:
+            text = f"您可以讲一件和“{profile.hobbies[0]}”有关的事，也可以讲别的经历。"
         return Question(
             slot=QuestionSlot.EVENT,
-            text="请讲一段您想记录的经历。",
+            text=text,
+        )
+
+    async def analyze_turn(
+        self,
+        answers: list[str],
+        *,
+        answer_slots: list[str],
+        conversation_id: str,
+        profile: UserProfile | None = None,
+        context: dict[str, object] | None = None,
+    ) -> AnalyzeTurnData:
+        return await self._execute(
+            task=WorkflowTask.ANALYZE_TURN,
+            conversation_id=conversation_id,
+            inputs={
+                **(context or {}),
+                "answers_json": json.dumps(answers, ensure_ascii=False),
+                "answer_slots_json": json.dumps(answer_slots, ensure_ascii=False),
+                "profile_json": profile.model_dump_json(by_alias=True) if profile else "null",
+            },
+            output_model=AnalyzeTurnData,
         )
 
     async def follow_up_question(
@@ -50,44 +76,70 @@ class DifyAgentGateway:
         follow_up_index: int,
         *,
         answers: list[str],
+        answer_slots: list[str],
+        analysis: AnalyzeTurnData,
         conversation_id: str,
+        profile: UserProfile | None = None,
     ) -> Question:
         data = await self._execute(
             task=WorkflowTask.COMPOSE_QUESTION,
             conversation_id=conversation_id,
             inputs={
                 "answers_json": json.dumps(answers, ensure_ascii=False),
+                "answer_slots_json": json.dumps(answer_slots, ensure_ascii=False),
                 "follow_up_index": follow_up_index,
+                "facts_json": analysis.facts.model_dump_json(),
+                "missing_slots_json": json.dumps(
+                    [slot.value for slot in analysis.missing_slots],
+                    ensure_ascii=False,
+                ),
+                "profile_json": profile.model_dump_json(by_alias=True) if profile else "null",
             },
             output_model=ComposeQuestionData,
         )
         return data.question
 
-    async def organize_story(
-        self, answers: list[str], *, conversation_id: str
-    ) -> StoryCard:
-        data = await self._execute(
-            task=WorkflowTask.ANALYZE_TURN,
+    async def organize_story(self, answers: list[str], *, conversation_id: str) -> StoryCard:
+        fallback_slots = [
+            QuestionSlot.EVENT,
+            QuestionSlot.ACTION,
+            QuestionSlot.RESULT,
+            QuestionSlot.FEELING,
+        ][: len(answers)]
+        data = await self.analyze_turn(
+            answers,
+            answer_slots=[slot.value for slot in fallback_slots],
+            profile=None,
             conversation_id=conversation_id,
-            inputs={"answers_json": json.dumps(answers, ensure_ascii=False)},
-            output_model=AnalyzeTurnData,
         )
         return data.facts
 
     async def write_draft(
-        self, story_card: StoryCard, *, conversation_id: str
+        self,
+        story_card: StoryCard,
+        *,
+        conversation_id: str,
+        context: dict[str, object] | None = None,
     ) -> Draft:
         story_card_json = story_card.model_dump_json()
         written = await self._execute(
             task=WorkflowTask.WRITE_DRAFT,
             conversation_id=conversation_id,
-            inputs={"story_card_json": story_card_json, "style": "concise_social_post"},
+            inputs={
+                **(context or {}),
+                "story_card_json": story_card_json,
+                "style": "concise_social_post",
+            },
             output_model=WriteDraftData,
         )
         verified = await self._execute(
             task=WorkflowTask.VERIFY_DRAFT,
             conversation_id=conversation_id,
-            inputs={"story_card_json": story_card_json, "draft": written.content},
+            inputs={
+                **(context or {}),
+                "story_card_json": story_card_json,
+                "draft": written.content,
+            },
             output_model=VerifyDraftData,
         )
         return Draft(content=written.content, verification=verified)
@@ -123,7 +175,9 @@ class DifyAgentGateway:
                 raise DifyOutputError("task_mismatch", "Dify returned the wrong task output")
             if not envelope.ok:
                 code = envelope.error.code if envelope.error is not None else "workflow_error"
-                message = envelope.error.message if envelope.error is not None else "Workflow failed"
+                message = (
+                    envelope.error.message if envelope.error is not None else "Workflow failed"
+                )
                 raise DifyOutputError(code, message)
             data = output_model.model_validate(envelope.data)
         except ValidationError as exc:

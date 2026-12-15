@@ -3,6 +3,7 @@
 AI generation is implemented in Dify, while this package owns deterministic rules:
 
 - validate Dify input and output
+- analyze supported facts and missing slots before every state transition
 - enforce the maximum of three follow-up questions
 - require story-card confirmation before drafting
 - prevent duplicate requests and stale-page updates
@@ -22,15 +23,18 @@ state.py         conversation phases and transitions
 ## Current mock mode
 
 Phase 2 uses `MockAgentGateway`, a deterministic implementation of `AgentGateway`. It asks one
-opening question and at most three follow-up questions, builds a story card from the submitted
-answers, and writes a draft only from the confirmed card. It does not require PostgreSQL, Dify, or
-network access.
+opening question, detects which story slots are still missing, and asks at most three targeted
+follow-up questions. A complete first answer can move directly to review. It builds a story card
+from the submitted answers and writes a draft only from the confirmed card. It does not require
+PostgreSQL, Dify, or network access.
 
 ## Dify mode
 
 `DifyAgentGateway` implements the same interface with four versioned workflows. `DifyClient` uses
 the blocking Workflow API, server-side bearer keys, a configured timeout, and bounded retries.
 Every returned JSON envelope and task payload is validated before the conversation can advance.
+`analyze_turn` receives both the answers and their question-slot labels. Its `missing_slots` output
+controls whether the service calls `compose_question` or advances to story-card review.
 
 Each run starts and finishes a `workflow_runs` record through the recorder interface. Input
 summaries contain only field names and sizes, not the user's story text. A failed request or invalid

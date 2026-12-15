@@ -1,0 +1,268 @@
+import os
+from collections.abc import Iterator
+from uuid import uuid4
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.core.settings import Settings
+from app.main import create_app
+
+TEST_DATABASE_URL = os.getenv("TEST_DATABASE_URL")
+PASSWORD = "correct-horse-9"
+INVITE = "inside-only"
+PROFILE = {"ageRange": "55-64", "gender": "女", "hobbies": ["跳舞"]}
+
+
+@pytest.fixture(
+    params=[
+        "memory",
+        pytest.param(
+            "postgres",
+            marks=pytest.mark.skipif(not TEST_DATABASE_URL, reason="TEST_DATABASE_URL is not set"),
+        ),
+    ]
+)
+def client(request: pytest.FixtureRequest) -> Iterator[TestClient]:
+    settings = Settings(
+        _env_file=None,
+        app_env="test",
+        auth_required=True,
+        registration_invite_code=INVITE,
+        storage_backend=request.param,
+        agent_backend="mock",
+        database_url=TEST_DATABASE_URL or Settings(_env_file=None).database_url,
+    )
+    with TestClient(create_app(settings=settings)) as test_client:
+        yield test_client
+
+
+def register(client: TestClient, **overrides: object) -> dict:
+    body = {
+        "username": f"user_{uuid4().hex[:10]}",
+        "password": PASSWORD,
+        "invite_code": INVITE,
+        **overrides,
+    }
+    response = client.post("/api/v1/auth/register", json=body)
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+def auth(session: dict) -> dict[str, str]:
+    return {"Authorization": f"Bearer {session['token']}"}
+
+
+def mutation(version: int) -> dict[str, object]:
+    return {"request_id": str(uuid4()), "expected_version": version}
+
+
+def new_conversation(client: TestClient, session: dict) -> dict:
+    response = client.post(
+        "/api/v1/conversations", json={"request_id": str(uuid4())}, headers=auth(session)
+    )
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+def story_to_draft(client: TestClient, session: dict) -> str:
+    conversation = new_conversation(client, session)
+    cid = conversation["conversation_id"]
+    steps = [
+        ("turns", {"answer": "退休后，我第一次参加了社区舞蹈队。"}),
+        ("organize", {}),
+        ("story-card/confirm", {}),
+        ("draft", {}),
+    ]
+    for path, extra in steps:
+        response = client.post(
+            f"/api/v1/conversations/{cid}/{path}",
+            json={**mutation(conversation["version"]), **extra},
+            headers=auth(session),
+        )
+        assert response.status_code == 200, (path, response.text)
+        conversation = response.json()
+    assert conversation["draft"] is not None
+    return cid
+
+
+def login(client: TestClient, username: str, password: str):
+    return client.post("/api/v1/auth/login", json={"username": username, "password": password})
+
+
+def test_register_login_me_and_logout(client: TestClient) -> None:
+    session = register(client, display_name="小舞", profile=PROFILE)
+    username = session["user"]["username"]
+    assert session["user"]["display_name"] == "小舞"
+    assert "password" not in str(session).lower()
+
+    me = client.get("/api/v1/me", headers=auth(session))
+    assert me.status_code == 200
+    assert me.json()["profile"]["ageRange"] == "55-64"
+
+    second = login(client, username.upper(), PASSWORD)
+    assert second.status_code == 200
+    second_session = second.json()
+
+    assert client.post("/api/v1/auth/logout", headers=auth(second_session)).status_code == 204
+    assert client.get("/api/v1/me", headers=auth(second_session)).status_code == 401
+    assert client.get("/api/v1/me", headers=auth(session)).status_code == 200
+
+
+def test_update_me(client: TestClient) -> None:
+    session = register(client)
+    response = client.patch(
+        "/api/v1/me",
+        json={"display_name": "新昵称", "profile": PROFILE},
+        headers=auth(session),
+    )
+    assert response.status_code == 200
+    assert response.json()["display_name"] == "新昵称"
+    assert client.get("/api/v1/me", headers=auth(session)).json()["profile"]["hobbies"] == ["跳舞"]
+
+
+def test_registration_rules(client: TestClient) -> None:
+    username = register(client)["user"]["username"]
+    base = {"password": PASSWORD, "invite_code": INVITE}
+
+    taken = client.post("/api/v1/auth/register", json={**base, "username": username})
+    assert taken.status_code == 409
+    assert taken.json()["error"]["code"] == "USERNAME_TAKEN"
+
+    wrong_invite = client.post(
+        "/api/v1/auth/register",
+        json={**base, "username": "someone_new", "invite_code": "nope"},
+    )
+    assert wrong_invite.status_code == 403
+    assert wrong_invite.json()["error"]["code"] == "INVALID_INVITE_CODE"
+
+    for bad in (
+        {"username": "ab"},
+        {"username": "has space"},
+        {"password": "short1"},
+        {"password": "onlyletters"},
+    ):
+        response = client.post(
+            "/api/v1/auth/register", json={**base, "username": "valid_name", **bad}
+        )
+        assert response.status_code == 422, bad
+
+
+def test_login_failures_are_uniform_and_locked_out(client: TestClient) -> None:
+    username = register(client)["user"]["username"]
+
+    wrong = login(client, username, "wrong-pass1")
+    unknown = login(client, "nobody_here", "wrong-pass1")
+    assert wrong.status_code == unknown.status_code == 401
+    assert wrong.json()["error"]["message"] == unknown.json()["error"]["message"]
+
+    for _ in range(4):
+        login(client, username, "wrong-pass1")
+    locked = login(client, username, PASSWORD)
+    assert locked.status_code == 429
+    assert locked.json()["error"]["code"] == "TOO_MANY_ATTEMPTS"
+
+
+def test_conversations_require_login_and_belong_to_their_owner(client: TestClient) -> None:
+    anonymous = client.post("/api/v1/conversations", json={"request_id": str(uuid4())})
+    assert anonymous.status_code == 401
+    assert anonymous.json()["error"]["code"] == "UNAUTHORIZED"
+
+    alice, bob = register(client), register(client)
+    cid = new_conversation(client, alice)["conversation_id"]
+
+    assert client.get(f"/api/v1/conversations/{cid}", headers=auth(alice)).status_code == 200
+    stolen = client.get(f"/api/v1/conversations/{cid}", headers=auth(bob))
+    missing = client.get("/api/v1/conversations/c_missing", headers=auth(bob))
+    assert stolen.status_code == missing.status_code == 404
+    assert stolen.json()["error"]["code"] == missing.json()["error"]["code"]
+
+    attack = client.post(
+        f"/api/v1/conversations/{cid}/turns",
+        json={**mutation(1), "answer": "hijack"},
+        headers=auth(bob),
+    )
+    assert attack.status_code == 404
+
+
+def test_new_conversation_inherits_account_profile(client: TestClient) -> None:
+    session = register(client, profile={"ageRange": "65+", "gender": "男", "hobbies": ["钓鱼"]})
+    cid = new_conversation(client, session)["conversation_id"]
+    export = client.get("/api/v1/me/export", headers=auth(session)).json()
+    stored = next(c for c in export["conversations"] if c["conversation_id"] == cid)
+    assert stored["profile"]["hobbies"] == ["钓鱼"]
+
+
+def test_publish_to_community_and_unpublish(client: TestClient) -> None:
+    author, reader = register(client, display_name="作者甲"), register(client)
+    cid = story_to_draft(client, author)
+
+    assert (
+        client.post("/api/v1/conversations/c_missing/publish", headers=auth(author)).status_code
+        == 404
+    )
+    assert (
+        client.post(f"/api/v1/conversations/{cid}/publish", headers=auth(reader)).status_code
+        == 404
+    )
+
+    published = client.post(f"/api/v1/conversations/{cid}/publish", headers=auth(author))
+    assert published.status_code == 201
+    again = client.post(f"/api/v1/conversations/{cid}/publish", headers=auth(author))
+    assert again.json()["story_id"] == published.json()["story_id"]
+
+    seen = client.get("/api/v1/community/stories", headers=auth(reader)).json()
+    story = next(s for s in seen["items"] if s["story_id"] == published.json()["story_id"])
+    assert story["author_name"] == "作者甲"
+    assert story["mine"] is False and story["conversation_id"] is None
+
+    mine = client.get("/api/v1/me/conversations", headers=auth(author)).json()["items"]
+    assert [item["published"] for item in mine if item["conversation_id"] == cid] == [True]
+    assert client.get("/api/v1/community/stories").status_code == 401
+
+    # Another user cannot withdraw someone else's story.
+    client.delete(f"/api/v1/conversations/{cid}/publish", headers=auth(reader))
+    still = client.get("/api/v1/community/stories", headers=auth(reader)).json()["items"]
+    assert any(s["story_id"] == story["story_id"] for s in still)
+
+    deleted = client.delete(f"/api/v1/conversations/{cid}/publish", headers=auth(author))
+    assert deleted.status_code == 204
+    gone = client.get("/api/v1/community/stories", headers=auth(reader)).json()["items"]
+    assert all(s["story_id"] != story["story_id"] for s in gone)
+
+
+def test_cannot_publish_before_a_draft_exists(client: TestClient) -> None:
+    session = register(client)
+    cid = new_conversation(client, session)["conversation_id"]
+    response = client.post(f"/api/v1/conversations/{cid}/publish", headers=auth(session))
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "ACTION_NOT_ALLOWED"
+
+
+def test_export_then_delete_account_removes_everything(client: TestClient) -> None:
+    session = register(client, display_name="要注销的人")
+    cid = story_to_draft(client, session)
+    client.post(f"/api/v1/conversations/{cid}/publish", headers=auth(session))
+    other = register(client)
+
+    export = client.get("/api/v1/me/export", headers=auth(session))
+    assert export.status_code == 200
+    data = export.json()
+    assert "attachment" in export.headers["content-disposition"]
+    assert data["user"]["username"] == session["user"]["username"]
+    assert data["conversations"][0]["draft"]["content"]
+    assert len(data["published_stories"]) == 1
+    assert "password" not in export.text.lower()
+
+    wrong = client.post(
+        "/api/v1/me/delete", json={"password": "not-the-password1"}, headers=auth(session)
+    )
+    assert wrong.status_code == 401
+    assert client.get("/api/v1/me", headers=auth(session)).status_code == 200
+
+    deleted = client.post("/api/v1/me/delete", json={"password": PASSWORD}, headers=auth(session))
+    assert deleted.status_code == 204
+    assert client.get("/api/v1/me", headers=auth(session)).status_code == 401
+    assert login(client, session["user"]["username"], PASSWORD).status_code == 401
+    remaining = client.get("/api/v1/community/stories", headers=auth(other)).json()["items"]
+    assert all(s["author_name"] != "要注销的人" for s in remaining)

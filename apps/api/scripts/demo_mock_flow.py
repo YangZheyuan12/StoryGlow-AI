@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -38,6 +39,17 @@ def run(base_url: str, *, complete_story: bool = False) -> None:
     with httpx.Client(base_url=base_url, timeout=10) as client:
         health = client.get("/health")
         health.raise_for_status()
+        # Conversation routes require a login unless the server runs with AUTH_REQUIRED=false.
+        registered = client.post(
+            "/api/v1/auth/register",
+            json={
+                "username": f"demo_{uuid4().hex[:10]}",
+                "password": "demo-pass-123",
+                "invite_code": os.getenv("REGISTRATION_INVITE_CODE", ""),
+            },
+        )
+        registered.raise_for_status()
+        client.headers["Authorization"] = f"Bearer {registered.json()['token']}"
         conversation = show(
             "创建会话",
             client.post("/api/v1/conversations", json={"request_id": str(uuid4())}),

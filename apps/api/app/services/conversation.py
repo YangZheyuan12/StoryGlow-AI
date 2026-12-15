@@ -1,21 +1,27 @@
 from __future__ import annotations
 
+import json
 from asyncio import Lock
 from collections.abc import Awaitable, Callable
 from functools import wraps
 from typing import Concatenate, cast
 from uuid import UUID, uuid4
 
+from app.agent.contracts import AnalyzeTurnData
 from app.agent.errors import AgentGatewayError
 from app.agent.gateway import AgentGateway
-from app.agent.policies import MAX_FOLLOW_UP_QUESTIONS
 from app.schemas import (
     ActionType,
     AvailableAction,
+    ConversationMessage,
     ConversationResponse,
     ErrorCode,
+    MessageRole,
+    Question,
+    QuestionSlot,
     StoryCard,
     UIState,
+    UserProfile,
 )
 from app.services.entities import Conversation, InteractionRecord
 from app.services.errors import DomainError
@@ -52,11 +58,18 @@ class ConversationService:
         self._creation_lock = Lock()
         self._mutation_locks: dict[str, Lock] = {}
 
-    async def create(self, request_id: UUID) -> ConversationResponse:
+    async def create(
+        self,
+        request_id: UUID,
+        profile: UserProfile | None = None,
+        user_id: str | None = None,
+    ) -> ConversationResponse:
         async with self._creation_lock:
-            return await self._create_locked(request_id)
+            return await self._create_locked(request_id, profile, user_id)
 
-    async def _create_locked(self, request_id: UUID) -> ConversationResponse:
+    async def _create_locked(
+        self, request_id: UUID, profile: UserProfile | None, user_id: str | None
+    ) -> ConversationResponse:
         request_key = str(request_id)
         existing_id = self._creation_requests.get(request_key)
         if existing_id is not None:
@@ -66,15 +79,21 @@ class ConversationService:
 
         conversation_id = f"c_{uuid4().hex}"
         question = await self._agent_call(
-            self._agent.opening_question(conversation_id=conversation_id)
+            self._agent.opening_question(
+                conversation_id=conversation_id,
+                profile=profile,
+            )
         )
         conversation = Conversation(
             conversation_id=conversation_id,
             creation_request_id=request_key,
+            user_id=user_id,
             version=1,
             ui_state=UIState.QUESTION,
             message=question.text,
             current_question=question,
+            profile=profile.model_copy(deep=True) if profile else None,
+            messages=[ConversationMessage(role=MessageRole.GUIDE, text=question.text)],
         )
         response = self._to_response(conversation)
         interaction = self._interaction_record(
@@ -86,6 +105,14 @@ class ConversationService:
         persisted = await self._repository.add(conversation, interaction)
         self._creation_requests[request_key] = persisted.conversation_id
         return self._to_response(persisted)
+
+    @property
+    def repository(self) -> ConversationRepository:
+        return self._repository
+
+    async def owner_of(self, conversation_id: str) -> str | None:
+        """Return the owning user id, raising CONVERSATION_NOT_FOUND for unknown ids."""
+        return (await self._require_conversation(conversation_id)).user_id
 
     async def get(self, conversation_id: str) -> ConversationResponse:
         return self._to_response(await self._require_conversation(conversation_id))
@@ -103,35 +130,42 @@ class ConversationService:
             conversation_id,
             request_id=request_id,
             expected_version=expected_version,
-            allowed_states={UIState.QUESTION},
+            allowed_states={UIState.QUESTION, UIState.REVIEW, UIState.DRAFT},
         )
         if cached is not None:
             return cached
 
-        conversation.answers.append(answer.strip())
-        if conversation.follow_up_count >= MAX_FOLLOW_UP_QUESTIONS:
-            await self._move_to_review(conversation)
-        else:
-            question = await self._agent_call(
-                self._agent.follow_up_question(
-                    conversation.follow_up_count,
-                    answers=conversation.answers,
-                    conversation_id=conversation.conversation_id,
-                )
+        normalized_answer = answer.strip()
+        answered_slot = (
+            conversation.current_question.slot
+            if conversation.current_question
+            else QuestionSlot.EVENT
+        )
+        if conversation.draft:
+            conversation.messages.append(
+                ConversationMessage(role=MessageRole.DRAFT, text=conversation.draft.content)
             )
-            conversation.follow_up_count += 1
-            conversation.current_question = question
-            conversation.message = question.text
+        conversation.draft = None
+        conversation.confirmed_story_card = None
+        conversation.confirmed_version = None
+        conversation.answers.append(normalized_answer)
+        conversation.answer_slots.append(answered_slot)
+        conversation.messages.append(
+            ConversationMessage(role=MessageRole.USER, text=normalized_answer)
+        )
+
+        analysis = await self._analyze(conversation)
+        await self._advance_from_analysis(conversation, analysis)
 
         return await self._commit(
             conversation,
             request_id,
             action="submit_turn",
-            user_input=answer.strip(),
+            user_input=normalized_answer,
         )
 
     @serialized_mutation
-    async def organize(
+    async def skip_question(
         self, conversation_id: str, *, request_id: UUID, expected_version: int
     ) -> ConversationResponse:
         conversation, cached = await self._prepare_mutation(
@@ -143,8 +177,71 @@ class ConversationService:
         if cached is not None:
             return cached
 
-        await self._move_to_review(conversation)
-        return await self._commit(conversation, request_id, action="organize")
+        skipped_slot = conversation.current_question.slot
+        if skipped_slot not in conversation.skipped_slots:
+            conversation.skipped_slots.append(skipped_slot)
+        skip_message = "这题先跳过。"
+        conversation.messages.append(ConversationMessage(role=MessageRole.USER, text=skip_message))
+        analysis = await self._analyze(conversation)
+        await self._advance_from_analysis(conversation, analysis)
+        return await self._commit(
+            conversation,
+            request_id,
+            action="skip_question",
+            user_input=skip_message,
+        )
+
+    @serialized_mutation
+    async def organize(
+        self,
+        conversation_id: str,
+        *,
+        request_id: UUID,
+        expected_version: int,
+        intent: str = "organize",
+    ) -> ConversationResponse:
+        origin = {
+            "organize": UIState.QUESTION,
+            "continue_chat": UIState.REVIEW,
+            "back_to_card": UIState.DRAFT,
+        }
+        conversation, cached = await self._prepare_mutation(
+            conversation_id,
+            request_id=request_id,
+            expected_version=expected_version,
+            allowed_states={origin[intent]},
+        )
+        if cached is not None:
+            return cached
+
+        if intent == "continue_chat":
+            analysis = await self._analyze(conversation, intent=intent)
+            # Asking for a new prompt is not a new fact or a card edit.
+            analysis = analysis.model_copy(
+                update={
+                    "facts": conversation.story_card,
+                    "ready_to_generate": False,
+                    "reply": analysis.reply if analysis.ready_to_generate is not True else None,
+                }
+            )
+            await self._advance_from_analysis(conversation, analysis, resume=True)
+        elif conversation.story_card is not None:
+            if conversation.draft:
+                conversation.messages.append(
+                    ConversationMessage(role=MessageRole.DRAFT, text=conversation.draft.content)
+                )
+            conversation.draft = None
+            conversation.confirmed_story_card = None
+            conversation.confirmed_version = None
+            conversation.current_question = None
+            conversation.ui_state = UIState.REVIEW
+            conversation.message = "可以修改故事卡，或继续聊聊。"
+        else:
+            analysis = await self._analyze(conversation, intent=intent)
+            self._move_to_review(
+                conversation, analysis=analysis, safety_review=analysis.safety_flag == "review"
+            )
+        return await self._commit(conversation, request_id, action=intent)
 
     @serialized_mutation
     async def update_story_card(
@@ -165,6 +262,9 @@ class ConversationService:
             return cached
 
         conversation.story_card = story_card.model_copy(deep=True)
+        conversation.messages.append(
+            ConversationMessage(role=MessageRole.EDIT, text=story_card.model_dump_json())
+        )
         conversation.confirmed_story_card = None
         conversation.confirmed_version = None
         conversation.message = "故事卡已更新，请确认无误后再生成短文。"
@@ -209,6 +309,7 @@ class ConversationService:
         conversation.draft = await self._agent_call(
             self._agent.write_draft(
                 conversation.confirmed_story_card,
+                context=self._context(conversation),
                 conversation_id=conversation.conversation_id,
             )
         )
@@ -234,16 +335,98 @@ class ConversationService:
         conversation.message = "故事已经完成。"
         return await self._commit(conversation, request_id, action="complete")
 
-    async def _move_to_review(self, conversation: Conversation) -> None:
-        conversation.story_card = await self._agent_call(
-            self._agent.organize_story(
+    @staticmethod
+    def _context(conversation: Conversation) -> dict[str, object]:
+        history = [
+            {
+                "role": "assistant" if m.role == MessageRole.GUIDE else m.role.value,
+                "content": m.text,
+            }
+            for m in conversation.messages
+        ]
+        context: dict[str, object] = {
+            "conversation_history_json": json.dumps(history, ensure_ascii=False),
+        }
+        if conversation.story_card:
+            context["current_story_card_json"] = conversation.story_card.model_dump_json()
+        return context
+
+    async def _analyze(
+        self, conversation: Conversation, *, intent: str = "turn"
+    ) -> AnalyzeTurnData:
+        return await self._agent_call(
+            self._agent.analyze_turn(
                 conversation.answers,
+                context={**self._context(conversation), "intent": intent},
+                answer_slots=[slot.value for slot in conversation.answer_slots],
+                profile=conversation.profile,
                 conversation_id=conversation.conversation_id,
             )
         )
+
+    async def _advance_from_analysis(
+        self, conversation: Conversation, analysis: AnalyzeTurnData, *, resume: bool = False
+    ) -> None:
+        missing_slots = [
+            slot for slot in analysis.missing_slots if slot not in conversation.skipped_slots
+        ]
+        effective_analysis = analysis.model_copy(update={"missing_slots": missing_slots})
+        ready = analysis.ready_to_generate
+        if ready is None:
+            ready = not missing_slots and not analysis.reply
+        if not resume and (analysis.safety_flag == "review" or ready):
+            self._move_to_review(
+                conversation, analysis=analysis, safety_review=analysis.safety_flag == "review"
+            )
+            return
+
+        if analysis.reply:
+            question = Question(
+                slot=next(iter(missing_slots), QuestionSlot.EVENT), text=analysis.reply
+            )
+        elif missing_slots and not resume:
+            question = await self._agent_call(
+                self._agent.follow_up_question(
+                    conversation.follow_up_count,
+                    answers=conversation.answers,
+                    answer_slots=[slot.value for slot in conversation.answer_slots],
+                    analysis=effective_analysis,
+                    profile=conversation.profile,
+                    conversation_id=conversation.conversation_id,
+                )
+            )
+        else:
+            question = Question(slot=QuestionSlot.EVENT, text="还有哪个细节是您想留下的？")
+        conversation.ui_state = UIState.QUESTION
+        if conversation.story_card:
+            conversation.story_card = analysis.facts.model_copy(deep=True)
+        conversation.follow_up_count += 1
+        conversation.current_question = question
+        conversation.message = question.text
+        conversation.messages.append(
+            ConversationMessage(role=MessageRole.GUIDE, text=question.text)
+        )
+
+    @staticmethod
+    def _move_to_review(
+        conversation: Conversation,
+        *,
+        analysis: AnalyzeTurnData,
+        safety_review: bool = False,
+    ) -> None:
+        conversation.story_card = analysis.facts.model_copy(deep=True)
         conversation.current_question = None
         conversation.ui_state = UIState.REVIEW
-        conversation.message = "请核对故事卡，确认无误后再生成短文。"
+        conversation.message = (
+            "这段内容需要您特别核对，请确认故事卡中没有不适合公开的信息。"
+            if safety_review
+            else (analysis.reply if analysis.ready_to_generate else None)
+            or "故事卡已准备好。您可以打开看看，也可以继续补充。"
+        )
+
+        conversation.messages.append(
+            ConversationMessage(role=MessageRole.GUIDE, text=conversation.message)
+        )
 
     async def _prepare_mutation(
         self,
@@ -324,6 +507,14 @@ class ConversationService:
         try:
             return await operation
         except AgentGatewayError as exc:
+            if exc.code == "payload_too_long":
+                raise DomainError(
+                    code=ErrorCode.DIFY_UNAVAILABLE,
+                    message="这段故事超过了工作流的长度限制，请缩短输入或另开故事。原有记录仍在。",
+                    status_code=413,
+                    retryable=False,
+                    details={"reason": exc.code},
+                ) from exc
             raise DomainError(
                 code=ErrorCode.DIFY_UNAVAILABLE,
                 message="AI 服务暂时无法完成这一步，请稍后重试。",
@@ -369,6 +560,7 @@ class ConversationService:
             question=conversation.current_question,
             story_card=conversation.story_card,
             draft=conversation.draft,
+            messages=[message.model_copy(deep=True) for message in conversation.messages],
             actions=ConversationService._available_actions(conversation),
         )
 
@@ -377,17 +569,23 @@ class ConversationService:
         if conversation.ui_state is UIState.QUESTION:
             return [
                 AvailableAction(type=ActionType.SUBMIT, label="提交"),
+                AvailableAction(type=ActionType.SKIP, label="跳过这题"),
                 AvailableAction(type=ActionType.ORGANIZE, label="整理故事"),
             ]
         if conversation.ui_state is UIState.REVIEW:
             return [
+                AvailableAction(type=ActionType.SUBMIT, label="继续聊天"),
                 AvailableAction(type=ActionType.EDIT_STORY_CARD, label="修改故事卡"),
                 AvailableAction(type=ActionType.CONFIRM_STORY_CARD, label="确认故事卡"),
             ]
         if conversation.ui_state is UIState.DRAFT and conversation.draft is None:
-            return [AvailableAction(type=ActionType.GENERATE_DRAFT, label="生成短文")]
+            return [
+                AvailableAction(type=ActionType.SUBMIT, label="继续聊天"),
+                AvailableAction(type=ActionType.GENERATE_DRAFT, label="生成短文"),
+            ]
         if conversation.ui_state is UIState.DRAFT:
             return [
+                AvailableAction(type=ActionType.SUBMIT, label="继续聊天"),
                 AvailableAction(type=ActionType.REGENERATE, label="重新生成"),
                 AvailableAction(type=ActionType.FINISH, label="完成"),
             ]

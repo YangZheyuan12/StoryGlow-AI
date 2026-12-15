@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from enum import StrEnum
-from typing import Self
+from typing import Literal, Self
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -33,6 +33,7 @@ class QuestionSlot(StrEnum):
 
 class ActionType(StrEnum):
     SUBMIT = "submit"
+    SKIP = "skip"
     ORGANIZE = "organize"
     EDIT_STORY_CARD = "edit_story_card"
     CONFIRM_STORY_CARD = "confirm_story_card"
@@ -43,10 +44,12 @@ class ActionType(StrEnum):
 
 
 ALLOWED_ACTIONS: dict[UIState, frozenset[ActionType]] = {
-    UIState.QUESTION: frozenset({ActionType.SUBMIT, ActionType.ORGANIZE}),
-    UIState.REVIEW: frozenset({ActionType.EDIT_STORY_CARD, ActionType.CONFIRM_STORY_CARD}),
+    UIState.QUESTION: frozenset({ActionType.SUBMIT, ActionType.SKIP, ActionType.ORGANIZE}),
+    UIState.REVIEW: frozenset(
+        {ActionType.SUBMIT, ActionType.EDIT_STORY_CARD, ActionType.CONFIRM_STORY_CARD}
+    ),
     UIState.DRAFT: frozenset(
-        {ActionType.GENERATE_DRAFT, ActionType.REGENERATE, ActionType.FINISH}
+        {ActionType.SUBMIT, ActionType.GENERATE_DRAFT, ActionType.REGENERATE, ActionType.FINISH}
     ),
     UIState.COMPLETE: frozenset({ActionType.RESTART}),
 }
@@ -85,6 +88,41 @@ class AvailableAction(ContractModel):
     label: str = Field(min_length=1, max_length=40)
 
 
+class MessageRole(StrEnum):
+    GUIDE = "guide"
+    DRAFT = "draft"
+    EDIT = "edit"
+    USER = "user"
+
+
+class ConversationMessage(ContractModel):
+    role: MessageRole
+    text: str = Field(min_length=1, max_length=30000)
+
+
+class UserProfile(ContractModel):
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    age_range: str = Field(alias="ageRange", min_length=1, max_length=40)
+    gender: str = Field(min_length=1, max_length=20)
+    hobbies: list[str] = Field(default_factory=list, max_length=20)
+    occupation: str | None = Field(default=None, max_length=40)
+    city: str | None = Field(default=None, max_length=40)
+
+    @field_validator("occupation", "city")
+    @classmethod
+    def blank_to_none(cls, value: str | None) -> str | None:
+        return (value.strip() or None) if value is not None else None
+
+    @field_validator("hobbies")
+    @classmethod
+    def normalize_hobbies(cls, hobbies: list[str]) -> list[str]:
+        normalized = [hobby.strip() for hobby in hobbies if hobby.strip()]
+        if any(len(hobby) > 40 for hobby in normalized):
+            raise ValueError("each hobby must be at most 40 characters")
+        return list(dict.fromkeys(normalized))
+
+
 class ConversationResponse(ContractModel):
     conversation_id: str = Field(min_length=1, max_length=100)
     version: int = Field(ge=1)
@@ -93,6 +131,7 @@ class ConversationResponse(ContractModel):
     question: Question | None = None
     story_card: StoryCard | None = None
     draft: Draft | None = None
+    messages: list[ConversationMessage] = Field(default_factory=list)
     actions: list[AvailableAction] = Field(min_length=1)
 
     @model_validator(mode="after")
@@ -134,6 +173,7 @@ class MutationRequest(ContractModel):
 
 class CreateConversationRequest(ContractModel):
     request_id: UUID
+    profile: UserProfile | None = None
 
 
 class SubmitTurnRequest(MutationRequest):
@@ -149,6 +189,10 @@ class SubmitTurnRequest(MutationRequest):
 
 
 class OrganizeConversationRequest(MutationRequest):
+    intent: Literal["organize", "continue_chat", "back_to_card"] = "organize"
+
+
+class SkipQuestionRequest(MutationRequest):
     pass
 
 

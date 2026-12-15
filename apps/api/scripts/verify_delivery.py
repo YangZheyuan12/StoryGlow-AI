@@ -17,6 +17,7 @@ EXPECTED_EXAMPLES = {
     "create-conversation-request.json",
     "submit-turn-request.json",
     "organize-request.json",
+    "skip-request.json",
     "update-story-card-request.json",
     "confirm-story-card-request.json",
     "generate-draft-request.json",

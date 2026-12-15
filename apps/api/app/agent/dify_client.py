@@ -23,7 +23,9 @@ class DifyClient:
         max_retries: int,
         retry_backoff_seconds: float,
         http_client: httpx.AsyncClient | None = None,
+        unified_tasks: frozenset[WorkflowTask] = frozenset(),
     ) -> None:
+        self._unified_tasks = unified_tasks
         self._api_keys = api_keys
         self._max_retries = max_retries
         self._retry_backoff_seconds = retry_backoff_seconds
@@ -43,6 +45,9 @@ class DifyClient:
         api_key = self._api_keys.get(task)
         if not api_key:
             raise DifyRequestError("missing_api_key", f"No API key configured for {task.value}")
+
+        if task in self._unified_tasks:
+            inputs = self._unified_inputs(task, inputs)
 
         for attempt in range(self._max_retries + 1):
             try:
@@ -77,6 +82,26 @@ class DifyClient:
                     raise error from exc
 
         raise AssertionError("retry loop exited unexpectedly")
+
+    @staticmethod
+    def _unified_inputs(task: WorkflowTask, inputs: dict[str, object]) -> dict[str, str]:
+        # The gateway serializes individual fields for the legacy per-task apps.
+        payload = {}
+        for name, value in inputs.items():
+            if name == "schema_version":
+                continue
+            if name.endswith("_json") and isinstance(value, str):
+                payload[name.removesuffix("_json")] = json.loads(value)
+            else:
+                payload[name] = value
+        encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+        if len(encoded) > 24000:
+            raise DifyRequestError("payload_too_long", "Dify payload exceeds 24000 characters")
+        return {
+            "task": task.value,
+            "schema_version": str(inputs["schema_version"]),
+            "payload_json": encoded,
+        }
 
     async def aclose(self) -> None:
         if self._owns_client:

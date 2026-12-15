@@ -18,14 +18,20 @@ class CountingMockAgent(MockAgentGateway):
         follow_up_index: int,
         *,
         answers: list[str],
+        answer_slots: list[str],
+        analysis,
         conversation_id: str,
+        profile=None,
     ) -> Question:
         self.follow_up_calls += 1
         await asyncio.sleep(0.01)
         return await super().follow_up_question(
             follow_up_index,
             answers=answers,
+            answer_slots=answer_slots,
+            analysis=analysis,
             conversation_id=conversation_id,
+            profile=profile,
         )
 
 

@@ -20,8 +20,20 @@ def test_app_can_be_constructed_explicitly_in_memory_mode() -> None:
     assert application.state.database_engine is None
 
 
-def test_dify_mode_requires_persistent_workflow_run_tracking() -> None:
+def test_local_dify_without_database() -> None:
     settings = Settings(
+        app_env="development", storage_backend="memory", agent_backend="dify",
+        dify_api_key="test-key", _env_file=None,
+    )
+    with TestClient(create_app(settings=settings)) as client:
+        assert client.app.state.database_engine is None
+        assert client.app.state.agent_backend == "dify"
+        assert client.get("/health").status_code == 200
+
+
+def test_production_dify_requires_persistent_workflow_run_tracking() -> None:
+    settings = Settings(
+        app_env="production",
         storage_backend="memory",
         agent_backend="dify",
         dify_api_key="test-key",

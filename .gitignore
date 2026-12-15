@@ -1,6 +1,9 @@
 # Local document render and QA output
 /.docx_qa_*/
 
+# Local AI assistant scratch files
+/.workbuddy/
+
 # Microsoft Office temporary files
 ~$*.docx
 ~$*.pptx

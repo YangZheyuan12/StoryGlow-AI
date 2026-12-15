@@ -40,7 +40,17 @@ def test_mock_flow_reaches_complete_without_database_or_dify(client: TestClient)
     assert conversation["question"]["slot"] == "event"
 
     answers = DEMO_STORY["answers"]
-    for index, answer in enumerate(answers):
+    answers_by_slot = {
+        "event": answers[0],
+        "scene": "这件事发生在退休后的社区活动室。",
+        "action": answers[1],
+        "result": answers[2],
+        "feeling": answers[3],
+    }
+    submitted_answers: list[str] = []
+    while conversation["ui_state"] == "question":
+        answer = answers_by_slot[conversation["question"]["slot"]]
+        submitted_answers.append(answer)
         response = client.post(
             f"/api/v1/conversations/{conversation_id}/turns",
             json={
@@ -51,8 +61,6 @@ def test_mock_flow_reaches_complete_without_database_or_dify(client: TestClient)
         )
         assert response.status_code == 200
         conversation = response.json()
-        if index < 3:
-            assert conversation["ui_state"] == "question"
 
     assert conversation["ui_state"] == "review"
     assert conversation["question"] is None
@@ -74,7 +82,7 @@ def test_mock_flow_reaches_complete_without_database_or_dify(client: TestClient)
     assert response.status_code == 200
     conversation = response.json()
     assert conversation["draft"]["verification"]["status"] == "passed"
-    assert all(answer in conversation["draft"]["content"] for answer in answers)
+    assert all(answer in conversation["draft"]["content"] for answer in submitted_answers)
 
     response = client.post(
         f"/api/v1/conversations/{conversation_id}/complete",
@@ -105,6 +113,38 @@ def test_organize_early_keeps_known_facts(client: TestClient) -> None:
     body = response.json()
     assert body["ui_state"] == "review"
     assert body["story_card"]["event"] == answer
+
+
+def test_profile_messages_and_skip_are_available_to_the_frontend(
+    client: TestClient,
+) -> None:
+    response = client.post(
+        "/api/v1/conversations",
+        json={
+            "request_id": str(uuid4()),
+            "profile": {
+                "ageRange": "60–69 岁",
+                "gender": "女",
+                "hobbies": ["跳舞"],
+            },
+        },
+    )
+    created = response.json()
+    assert response.status_code == 201
+    assert "跳舞" in created["question"]["text"]
+    assert created["messages"] == [
+        {"role": "guide", "text": created["question"]["text"]}
+    ]
+    assert "skip" in {action["type"] for action in created["actions"]}
+
+    response = client.post(
+        f"/api/v1/conversations/{created['conversation_id']}/skip",
+        json=request_payload(created["version"]),
+    )
+    skipped = response.json()
+    assert response.status_code == 200
+    assert skipped["question"]["slot"] != "event"
+    assert skipped["messages"][-2]["text"] == "这题先跳过。"
 
 
 def test_story_card_can_be_edited_before_confirmation(client: TestClient) -> None:
