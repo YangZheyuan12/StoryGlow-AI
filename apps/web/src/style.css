@@ -85,6 +85,16 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   background: var(--surface);
 }
 .nav-title { font-size: 17px; font-weight: 650; }
+.story-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--ink);
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  white-space: nowrap;
+}
 .top-actions { display: flex; align-items: center; gap: 6px; }
 .icon-btn {
   position: relative;
@@ -331,6 +341,7 @@ textarea::placeholder, input::placeholder { color: var(--muted); opacity: .8; }
   color: var(--primary);
   font-size: 11px;
 }
+.draft-title { margin: 0 0 12px; font-size: 1.15rem; line-height: 1.5; overflow-wrap: anywhere; }
 .draft-wrap { position: relative; }
 .draft-wrap textarea { min-height: 170px; }
 .char-count { position: absolute; right: 10px; bottom: 8px; font-size: 11px; color: var(--muted); }

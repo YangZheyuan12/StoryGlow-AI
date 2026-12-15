@@ -1,3 +1,4 @@
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -103,6 +104,10 @@ def create_app(
         conversation_service = ConversationService(
             repository=repository,
             agent=agent,
+            separate_questions=(
+                configured_settings.agent_backend == "dify"
+                and configured_settings.dify_workflow_mode == "four_branch"
+            ),
         )
 
     if account_service is None:
@@ -114,6 +119,11 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        logging.getLogger("uvicorn.error.storyglow.dify").info(
+            "[StoryGlow] agent_backend=%s storage=%s workflow_mode=%s",
+            configured_settings.agent_backend, configured_settings.storage_backend,
+            configured_settings.dify_workflow_mode,
+        )
         yield
         if dify_gateway is not None:
             await dify_gateway.aclose()

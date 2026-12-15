@@ -28,6 +28,7 @@ const history = ref([])
 const input = ref('')
 const reviewCard = ref(null)
 const draft = ref('')
+const draftTitle = computed(() => state.value?.story_card?.title?.trim() || '')
 const busy = ref(false)
 const busyMessage = ref('')
 const error = ref('')
@@ -500,15 +501,23 @@ function retry() {
 }
 
 async function copy() {
-  const text = draft.value.trim()
-  if (!text) return
+  const body = draft.value.trim()
+  if (!body) return
+  const title = draftTitle.value
+  const text = title && body.split(/\r?\n/, 1)[0].trim() !== title
+    ? [title, body].join('\n\n')
+    : body
   try {
     await navigator.clipboard.writeText(text)
     notice.value = '已复制，可以粘贴到朋友圈。'
   } catch {
-    composer.value?.focus()
-    composer.value?.select()
-    notice.value = '已选中短文，您可以手动复制。'
+    if (composer.value) {
+      composer.value.focus()
+      composer.value.select()
+      notice.value = '已选中正文，您可以手动复制。'
+    } else {
+      notice.value = '复制失败，请检查浏览器剪贴板权限。'
+    }
   }
 }
 
@@ -572,7 +581,18 @@ onMounted(async () => {
       <div class="status-bar"><span>9:41</span><span class="status-icons">●●●　▮</span></div>
 
       <header class="topbar">
-        <div class="nav-title">{{ pageTitle }}</div>
+        <div v-if="activeTab === 'design'" class="story-brand">
+          <svg width="34" height="34" viewBox="0 0 40 40" fill="none" aria-hidden="true">
+            <path d="M20 3v4M8 8l3 3m21-3-3 3" stroke="#ED982D" stroke-width="2.6" stroke-linecap="round"/>
+            <circle cx="20" cy="17" r="7" fill="#FFBA4A"/>
+            <path d="M2 19Q12 19 20 26Q28 19 38 19V33Q28 32 20 37Q12 32 2 33Z" fill="#4745CA"/>
+            <path d="M5 15Q13 15 20 21V34Q13 29 5 29Z" fill="#7888FF"/>
+            <path d="M35 15Q27 15 20 21V34Q27 29 35 29Z" fill="#6055E6"/>
+            <path d="M5 15Q13 15 20 21Q27 15 35 15M20 21V33" stroke="var(--surface)" stroke-width="1.8" stroke-linecap="round"/>
+          </svg>
+          拾光故事
+        </div>
+        <div v-else class="nav-title">{{ pageTitle }}</div>
         <div class="top-actions">
           <button class="icon-btn" type="button" aria-label="通知" @click="notify('暂无新通知')">♢<span class="dot"></span></button>
           <button class="icon-btn" type="button" aria-label="切换配色" @click="toggleTheme">✧</button>
@@ -643,6 +663,7 @@ onMounted(async () => {
             <div v-else-if="phase === 'draft'" class="story-inline form-panel">
               <div class="card-head"><h2>您的故事短文</h2><span class="badge badge-accent">可继续修改</span></div>
               <template v-if="state?.draft">
+                <h3 v-if="draftTitle" class="draft-title">{{ draftTitle }}</h3>
                 <div class="draft-wrap">
                   <textarea ref="composer" maxlength="5000" v-model="draft" rows="8"></textarea>
                   <span class="char-count">{{ draft.length }} 字</span>

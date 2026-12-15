@@ -33,6 +33,7 @@ class Settings(BaseSettings):
     dify_compose_question_api_key: str = ""
     dify_write_draft_api_key: str = ""
     dify_verify_draft_api_key: str = ""
+    dify_workflow_mode: Literal["three_branch", "four_branch"] = "four_branch"
     dify_workflow_version: str = "1.0.0"
     dify_timeout_seconds: float = Field(default=20, gt=0, le=120)
     dify_max_retries: int = Field(default=1, ge=0, le=3)

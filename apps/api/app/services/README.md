@@ -7,7 +7,8 @@ should remain thin and should not call Dify directly.
 `ConversationRepository` and `AgentGateway` protocols. Phase 2 uses an in-memory repository and a
 deterministic mock Agent; later phases can replace those adapters without rewriting the service.
 
-Each submitted answer is stored together with the slot of the question it answered. The service
-calls `analyze_turn`, advances immediately when no slots are missing or safety review is needed,
-and otherwise asks `compose_question` for one of the reported missing slots. The three-follow-up
-limit remains a deterministic backend rule.
+Each answer is stored with its question slot. In four-branch mode, analysis determines
+readiness and safety review. When more detail is needed, the service calls
+`compose_question` with the conversation history. Resuming from a story card calls
+the question task directly and preserves edits. In three-branch mode, analysis can
+supply the question itself. Dify conversations have no fixed three-question limit.

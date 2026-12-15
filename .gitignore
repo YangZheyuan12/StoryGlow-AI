@@ -15,6 +15,7 @@
 !.env.example
 
 # Common generated files
+.vscode/
 __pycache__/
 *.py[cod]
 *.egg-info/

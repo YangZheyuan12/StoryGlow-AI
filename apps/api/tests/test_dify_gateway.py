@@ -314,7 +314,9 @@ async def test_natural_language_only_output_is_rejected() -> None:
 
 
 @pytest.mark.asyncio
-async def test_continuous_unified_chat_and_revision() -> None:
+@pytest.mark.parametrize("separate", [False, True])
+async def test_continuous_unified_chat_and_revision(caplog, separate) -> None:
+    caplog.set_level("INFO", logger="uvicorn.error.storyglow.dify")
     from uuid import uuid4
 
     from app.services.conversation import ConversationService
@@ -329,8 +331,21 @@ async def test_continuous_unified_chat_and_revision() -> None:
         calls.append((task, payload))
         history = payload["conversation_history"]
         assert history[0]["role"] == "assistant"
+        if task == WorkflowTask.COMPOSE_QUESTION:
+            assert separate
+            if payload["intent"] == "continue_chat":
+                assert payload["current_story_card"] == payload["facts"]
+                assert history[-1]["role"] == "assistant"
+                question = "Who?"
+            else:
+                assert payload["intent"] == "turn"
+                assert history[-1]["content"] == payload["facts"]["event"]
+                assert history[-2]["role"] == "assistant"
+                question = "Where?"
+            return dify_response(envelope(task, {"question": {"slot": "scene", "text": question}}))
         if task == WorkflowTask.ANALYZE_TURN:
             if payload["intent"] == "continue_chat":
+                assert not separate
                 assert history[-1]["role"] == "assistant"
                 return dify_response(envelope(task, {
                     "facts": payload["current_story_card"],
@@ -362,7 +377,7 @@ async def test_continuous_unified_chat_and_revision() -> None:
             timeout_seconds=1, max_retries=0, retry_backoff_seconds=0, http_client=http_client,
         )
         service = ConversationService(InMemoryConversationRepository(),
-            DifyAgentGateway(client, InMemoryWorkflowRunRecorder()))
+            DifyAgentGateway(client, InMemoryWorkflowRunRecorder()), separate_questions=separate)
         state = await service.create(uuid4())
 
         async def change(method, **kwargs):
@@ -372,11 +387,13 @@ async def test_continuous_unified_chat_and_revision() -> None:
         for i in range(4):
             await change(service.submit_turn, answer=f"片段{i}")
             assert state.ui_state == "question"
+            if separate:
+                assert state.question.text == "Where?"
         await change(service.submit_turn, answer="南京")
         assert state.ui_state == "review"
         await change(service.organize, intent="continue_chat")
         assert state.ui_state == "question"
-        assert state.question.text == "当时谁陪着您？"
+        assert state.question.text == ("Who?" if separate else "当时谁陪着您？")
         assert state.story_card.event == "南京"
         await change(service.submit_turn, answer="苏州")
         assert calls[-1][1]["current_story_card"]["event"] == "南京"
@@ -389,3 +406,53 @@ async def test_continuous_unified_chat_and_revision() -> None:
         await change(service.confirm_story_card)
         await change(service.generate_draft)
         assert state.draft.content == "杭州"
+        await change(service.complete)
+        logs = "\n".join(caplog.messages)
+        assert logs.count("stage=draft") == 2
+        count = 16 if separate else 12
+        assert f"stage=saved calls={count} attempts={count} failures=0" in logs
+        assert f"reported_tokens=0 unknown_attempts={count}" in logs
+        assert "intent=continue_chat" in logs and "verification=passed" in logs
+        assert "杭州" not in logs and "tokens=unknown" in logs
+
+
+@pytest.mark.asyncio
+async def test_usage_after_retry_and_invalid_output(caplog):
+    caplog.set_level("INFO", logger="uvicorn.error.storyglow.dify")
+    attempts = 0
+
+    async def handler(request):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise httpx.ReadTimeout("private-error")
+        result = envelope(WorkflowTask.ANALYZE_TURN, {
+            "facts": {"title": "private-title", "event": "private-story"},
+            "ready_to_generate": True, "safety_flag": "safe",
+        })
+        return httpx.Response(200, json={
+            "workflow_run_id": "run-123",
+            "data": {"workflow_id": "wf-123", "total_tokens": 123, "elapsed_time": 0.3,
+                     "status": "succeeded", "outputs": {"result": result if attempts == 2 else "private-invalid"}},
+        })
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(handler), base_url="https://dify.test/v1/"
+    ) as http_client:
+        gateway = DifyAgentGateway(make_client(http_client, max_retries=1), InMemoryWorkflowRunRecorder())
+        async def analyze(story):
+            await gateway.analyze_turn(
+                ["private-input"], answer_slots=["event"], conversation_id=story
+            )
+
+        await analyze("a")
+        with pytest.raises(DifyOutputError):
+            await analyze("b")
+        gateway.story_completed("a")
+        gateway.story_completed("b")
+    logs = "\n".join(caplog.messages)
+    assert "private-" not in logs and "key-analyze_turn" not in logs
+    assert "workflow_id=wf-123 workflow_run_id=run-123" in logs
+    assert "ready_to_generate=true" in logs
+    assert "story=a stage=saved calls=1 attempts=2 failures=0 reported_tokens=123 unknown_attempts=1" in logs
+    assert "story=b stage=saved calls=1 attempts=1 failures=1 reported_tokens=123 unknown_attempts=0" in logs
