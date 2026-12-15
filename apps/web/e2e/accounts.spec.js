@@ -38,6 +38,11 @@ test('login wall, wrong invite code, and wrong credentials', async ({ page }) =>
   await page.goto('/')
   await expect(page.getByRole('heading', { name: '登录拾光故事' })).toBeVisible()
   await expect(page.getByRole('navigation')).toHaveCount(0)
+  await expect(page.getByRole('contentinfo').getByRole('link')).toHaveText('鄂ICP备2026075646号')
+  await expect(page.getByRole('contentinfo').getByRole('link')).toHaveAttribute(
+    'href',
+    'https://beian.miit.gov.cn/',
+  )
 
   await page.getByRole('button', { name: '没有账号' }).click()
   await page.getByLabel('用户名').fill('不合规')

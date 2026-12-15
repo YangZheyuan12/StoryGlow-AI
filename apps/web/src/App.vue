@@ -815,6 +815,14 @@ onMounted(async () => {
             <p class="mode">接口契约：{{ apiContract }} · {{ usingMock ? '本地演示' : '已连接后端' }}</p>
           </template>
         </section>
+
+        <footer class="site-footer" role="contentinfo" aria-label="网站备案信息">
+          <a
+            href="https://beian.miit.gov.cn/"
+            target="_blank"
+            rel="noopener noreferrer"
+          >鄂ICP备2026075646号</a>
+        </footer>
       </main>
 
       <nav v-if="signedIn" class="tabbar">
