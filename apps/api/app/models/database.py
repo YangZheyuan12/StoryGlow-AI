@@ -4,6 +4,8 @@ from datetime import datetime
 
 from sqlalchemy import (
     BigInteger,
+    Boolean,
+    CheckConstraint,
     DateTime,
     ForeignKey,
     Index,
@@ -31,6 +33,9 @@ class ConversationModel(Base):
     current_question: Mapped[dict[str, object] | None] = mapped_column(JSONB, nullable=True)
     user_id: Mapped[str | None] = mapped_column(
         ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    model_config_id: Mapped[str | None] = mapped_column(
+        ForeignKey("user_model_configs.id", ondelete="SET NULL"), nullable=True, index=True
     )
     profile: Mapped[dict[str, object] | None] = mapped_column(JSONB, nullable=True)
     follow_up_count: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
@@ -119,6 +124,7 @@ class UserModel(Base):
     username: Mapped[str] = mapped_column(String(30), unique=True, index=True)
     password_hash: Mapped[str] = mapped_column(String(300))
     display_name: Mapped[str] = mapped_column(String(60))
+    is_admin: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
     age_range: Mapped[str | None] = mapped_column(String(40), nullable=True)
     gender: Mapped[str | None] = mapped_column(String(20), nullable=True)
     occupation: Mapped[str | None] = mapped_column(String(40), nullable=True)
@@ -175,4 +181,98 @@ class GenerationUsageModel(Base):
     user_id: Mapped[str | None] = mapped_column(String(66), nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
+    )
+
+
+class UserModelConfigModel(Base):
+    __tablename__ = "user_model_configs"
+    __table_args__ = (
+        UniqueConstraint("user_id", "display_name", name="uq_user_model_configs_display_name"),
+        CheckConstraint(
+            "timeout_seconds BETWEEN 10 AND 180",
+            name="ck_user_model_configs_timeout_seconds",
+        ),
+        Index(
+            "uq_user_model_configs_default_per_user",
+            "user_id",
+            unique=True,
+            postgresql_where=text("is_default"),
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(66), primary_key=True)
+    user_id: Mapped[str] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    display_name: Mapped[str] = mapped_column(String(80))
+    base_url: Mapped[str] = mapped_column(String(500))
+    api_key_ciphertext: Mapped[str] = mapped_column(Text)
+    api_key_hint: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    model_name: Mapped[str] = mapped_column(String(120))
+    api_format: Mapped[str] = mapped_column(
+        String(40),
+        default="openai_chat_completions",
+        server_default=text("'openai_chat_completions'"),
+    )
+    json_mode: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"))
+    timeout_seconds: Mapped[int] = mapped_column(Integer, default=60, server_default=text("60"))
+    is_default: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
+class ModelRunModel(Base):
+    __tablename__ = "model_runs"
+    __table_args__ = (
+        CheckConstraint(
+            "prompt_tokens IS NULL OR prompt_tokens >= 0",
+            name="ck_model_runs_prompt_tokens",
+        ),
+        CheckConstraint(
+            "completion_tokens IS NULL OR completion_tokens >= 0",
+            name="ck_model_runs_completion_tokens",
+        ),
+        CheckConstraint(
+            "total_tokens IS NULL OR total_tokens >= 0",
+            name="ck_model_runs_total_tokens",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(66), primary_key=True)
+    user_id: Mapped[str] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    conversation_id: Mapped[str] = mapped_column(
+        ForeignKey("conversations.id", ondelete="CASCADE"), index=True
+    )
+    workflow_run_id: Mapped[str | None] = mapped_column(
+        ForeignKey("workflow_runs.id", ondelete="SET NULL"),
+        nullable=True,
+        unique=True,
+    )
+    request_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    task: Mapped[str] = mapped_column(String(60), index=True)
+    model_config_id: Mapped[str | None] = mapped_column(
+        ForeignKey("user_model_configs.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    model_name: Mapped[str] = mapped_column(String(120))
+    status: Mapped[str] = mapped_column(String(20), index=True)
+    prompt_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    completion_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    total_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    duration_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    error_code: Mapped[str | None] = mapped_column(String(60), nullable=True)
+    provider_request_id: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    request_payload: Mapped[dict[str, object] | None] = mapped_column(JSONB, nullable=True)
+    response_payload: Mapped[dict[str, object] | None] = mapped_column(JSONB, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), index=True
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )

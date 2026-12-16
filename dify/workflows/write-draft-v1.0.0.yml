@@ -10,7 +10,13 @@ kind: app
 version: 0.3.0
 workflow:
   conversation_variables: []
-  environment_variables: []
+  environment_variables:
+    - description: Public StoryGlow API endpoint used by the HTTP model proxy node.
+      id: 9ae6098f-956c-4ac1-8441-6f09e5160003
+      name: model_proxy_url
+      selector: [env, model_proxy_url]
+      value: https://replace-with-storyglow-api.example/api/v1/internal/model-proxy/chat-completions
+      value_type: string
   features:
     file_upload: {enabled: false}
     opening_statement: ''
@@ -22,8 +28,14 @@ workflow:
     text_to_speech: {enabled: false, language: '', voice: ''}
   graph:
     edges:
-      - {id: start-llm, source: start, sourceHandle: source, target: llm, targetHandle: target, type: custom, data: {sourceType: start, targetType: llm}}
-      - {id: llm-end, source: llm, sourceHandle: source, target: end, targetHandle: target, type: custom, data: {sourceType: llm, targetType: end}}
+      - {id: start-route, source: start, sourceHandle: source, target: proxy-route, targetHandle: target, type: custom, data: {sourceType: start, targetType: if-else}}
+      - {id: route-template, source: proxy-route, sourceHandle: 'true', target: request-template, targetHandle: target, type: custom, data: {sourceType: if-else, targetType: template-transform}}
+      - {id: route-llm, source: proxy-route, sourceHandle: 'false', target: llm, targetHandle: target, type: custom, data: {sourceType: if-else, targetType: llm}}
+      - {id: template-proxy, source: request-template, sourceHandle: source, target: model-proxy, targetHandle: target, type: custom, data: {sourceType: template-transform, targetType: http-request}}
+      - {id: proxy-extract, source: model-proxy, sourceHandle: source, target: extract-result, targetHandle: target, type: custom, data: {sourceType: http-request, targetType: code}}
+      - {id: extract-merge, source: extract-result, sourceHandle: source, target: result-merge, targetHandle: target, type: custom, data: {sourceType: code, targetType: variable-aggregator}}
+      - {id: llm-merge, source: llm, sourceHandle: source, target: result-merge, targetHandle: target, type: custom, data: {sourceType: llm, targetType: variable-aggregator}}
+      - {id: merge-end, source: result-merge, sourceHandle: source, target: end, targetHandle: target, type: custom, data: {sourceType: variable-aggregator, targetType: end}}
     nodes:
       - data:
           desc: Draft only from the confirmed story card.
@@ -34,6 +46,7 @@ workflow:
             - {label: Story card JSON, max_length: 12000, options: [], required: true, type: paragraph, variable: story_card_json}
             - {label: Target style, max_length: 80, options: [], required: true, type: text-input, variable: style}
             - {label: Schema version, max_length: 20, options: [], required: true, type: text-input, variable: schema_version}
+            - {label: Model proxy token, max_length: 2048, options: [], required: false, type: paragraph, variable: model_proxy_token}
         height: 165
         id: start
         position: {x: 80, y: 260}
@@ -43,8 +56,119 @@ workflow:
         type: custom
         width: 260
       - data:
+          _targetBranches:
+            - {id: 'true', name: User model}
+            - {id: 'false', name: Dify fallback}
+          cases:
+            - case_id: 'true'
+              conditions:
+                - {id: token-present, variable_selector: [start, model_proxy_token], comparison_operator: not empty, value: '', varType: string}
+              logical_operator: and
+          desc: Use the selected user model only when the backend supplied a signed run token.
+          logical_operator: and
+          selected: false
+          title: User model selected?
+          type: if-else
+        height: 126
+        id: proxy-route
+        position: {x: 380, y: 260}
+        positionAbsolute: {x: 380, y: 260}
+        sourcePosition: right
+        targetPosition: left
+        type: custom
+        width: 260
+      - data:
+          desc: Build the OpenAI-compatible proxy request without exposing a provider API key.
+          selected: false
+          template: |
+            {%- set system_prompt -%}
+            You are StoryGlow write_draft v1.0.0. Use only facts in the confirmed story card.
+            Never invent people, events, dialogue, dates, results, or emotions.
+            Return one raw JSON object, without Markdown or commentary:
+            {"schema_version":"1.0.0","ok":true,"task":"write_draft",
+            "data":{"content":"..."},"error":null}
+            {%- endset -%}
+            {%- set user_prompt -%}
+            schema_version={{ schema_version }}
+            style={{ style }}
+            story_card_json={{ story_card_json }}
+            {%- endset -%}
+            {"messages":[{"role":"system","content":{{ system_prompt | tojson }}},{"role":"user","content":{{ user_prompt | tojson }}}],"temperature":0.4,"max_tokens":4096}
+          title: Build proxy request
+          type: template-transform
+          variables:
+            - {variable: story_card_json, value_selector: [start, story_card_json]}
+            - {variable: style, value_selector: [start, style]}
+            - {variable: schema_version, value_selector: [start, schema_version]}
+        height: 120
+        id: request-template
+        position: {x: 700, y: 120}
+        positionAbsolute: {x: 700, y: 120}
+        sourcePosition: right
+        targetPosition: left
+        type: custom
+        width: 280
+      - data:
+          authorization: {type: no-auth, config: null}
+          body:
+            data:
+              - {id: proxy-body, key: '', type: text, value: '{{#request-template.output#}}'}
+            type: raw-text
+          desc: Call the StoryGlow backend with the short-lived single-run token.
+          headers: |-
+            Content-Type:application/json
+            Authorization:Bearer {{#start.model_proxy_token#}}
+          method: post
+          params: ''
+          retry_config: {retry_enabled: true, max_retries: 1, retry_interval: 250}
+          selected: false
+          ssl_verify: true
+          timeout: {max_connect_timeout: 0, max_read_timeout: 0, max_write_timeout: 0}
+          title: Call model proxy
+          type: http-request
+          url: '{{#env.model_proxy_url#}}'
+          variables: []
+        height: 140
+        id: model-proxy
+        position: {x: 1020, y: 120}
+        positionAbsolute: {x: 1020, y: 120}
+        sourcePosition: right
+        targetPosition: left
+        type: custom
+        width: 280
+      - data:
+          code: |
+            import json
+
+            def main(body: str, status_code: int) -> dict:
+                if status_code < 200 or status_code >= 300:
+                    raise ValueError(f"model proxy returned HTTP {status_code}")
+                payload = json.loads(body)
+                content = payload.get("content")
+                if not isinstance(content, str) or not content.strip():
+                    raise ValueError("model proxy response is missing content")
+                return {"result": content.strip()}
+          code_language: python3
+          desc: Extract the original Agent JSON string from the proxy response.
+          outputs:
+            result: {type: string, children: null}
+          selected: false
+          title: Extract proxy result
+          type: code
+          variables:
+            - {variable: body, value_selector: [model-proxy, body]}
+            - {variable: status_code, value_selector: [model-proxy, status_code]}
+        height: 120
+        id: extract-result
+        position: {x: 1340, y: 120}
+        positionAbsolute: {x: 1340, y: 120}
+        sourcePosition: right
+        targetPosition: left
+        type: custom
+        width: 280
+      - data:
           context: {enabled: false, variable_selector: []}
-          desc: Create a concise editable post without new facts.
+          desc: Fallback used when a conversation has no selected user model.
           model:
             completion_params: {temperature: 0.4}
             mode: chat
@@ -66,29 +190,48 @@ workflow:
                 style={{#start.style#}}
                 story_card_json={{#start.story_card_json#}}
           selected: false
-          title: Write Draft
+          title: Write Draft (Dify fallback)
           type: llm
           vision: {enabled: false}
         height: 170
         id: llm
-        position: {x: 420, y: 260}
-        positionAbsolute: {x: 420, y: 260}
+        position: {x: 700, y: 400}
+        positionAbsolute: {x: 700, y: 400}
         sourcePosition: right
         targetPosition: left
         type: custom
         width: 280
       - data:
+          desc: Merge the mutually exclusive proxy and Dify result branches.
+          output_type: string
+          selected: false
+          title: Merge result
+          type: variable-aggregator
+          variables:
+            - [extract-result, result]
+            - [llm, text]
+        height: 110
+        id: result-merge
+        position: {x: 1680, y: 260}
+        positionAbsolute: {x: 1680, y: 260}
+        sourcePosition: right
+        targetPosition: left
+        type: custom
+        width: 260
+      - data:
           desc: Fixed JSON envelope consumed by the backend.
-          outputs: [{value_selector: [llm, text], variable: result}]
+          outputs:
+            - value_selector: [result-merge, output]
+              variable: result
           selected: false
           title: End
           type: end
         height: 100
         id: end
-        position: {x: 780, y: 260}
-        positionAbsolute: {x: 780, y: 260}
+        position: {x: 2000, y: 260}
+        positionAbsolute: {x: 2000, y: 260}
         sourcePosition: right
         targetPosition: left
         type: custom
         width: 240
-    viewport: {x: 0, y: 0, zoom: 1}
+    viewport: {x: 0, y: 0, zoom: 0.8}

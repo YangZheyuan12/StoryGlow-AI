@@ -295,6 +295,7 @@ class AccountService:
             user_id=user.user_id,
             username=user.username,
             display_name=user.display_name,
+            is_admin=user.is_admin,
             profile=user.profile,
             created_at=user.created_at,
         )
@@ -410,6 +411,7 @@ class AccountService:
             conversations=[
                 ConversationExport(
                     conversation_id=item.conversation_id,
+                    model_config_id=item.model_config_id,
                     ui_state=item.ui_state,
                     profile=item.profile,
                     messages=item.messages,

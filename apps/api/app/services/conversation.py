@@ -66,12 +66,17 @@ class ConversationService:
         request_id: UUID,
         profile: UserProfile | None = None,
         user_id: str | None = None,
+        model_config_id: str | None = None,
     ) -> ConversationResponse:
         async with self._creation_lock:
-            return await self._create_locked(request_id, profile, user_id)
+            return await self._create_locked(request_id, profile, user_id, model_config_id)
 
     async def _create_locked(
-        self, request_id: UUID, profile: UserProfile | None, user_id: str | None
+        self,
+        request_id: UUID,
+        profile: UserProfile | None,
+        user_id: str | None,
+        model_config_id: str | None,
     ) -> ConversationResponse:
         request_key = str(request_id)
         existing_id = self._creation_requests.get(request_key)
@@ -96,6 +101,7 @@ class ConversationService:
             message=question.text,
             current_question=question,
             profile=profile.model_copy(deep=True) if profile else None,
+            model_config_id=model_config_id,
             messages=[ConversationMessage(role=MessageRole.GUIDE, text=question.text)],
         )
         response = self._to_response(conversation)
@@ -119,6 +125,26 @@ class ConversationService:
 
     async def get(self, conversation_id: str) -> ConversationResponse:
         return self._to_response(await self._require_conversation(conversation_id))
+
+    @serialized_mutation
+    async def select_model(
+        self,
+        conversation_id: str,
+        *,
+        request_id: UUID,
+        expected_version: int,
+        model_config_id: str | None,
+    ) -> ConversationResponse:
+        conversation, cached = await self._prepare_mutation(
+            conversation_id,
+            request_id=request_id,
+            expected_version=expected_version,
+            allowed_states={UIState.QUESTION, UIState.REVIEW, UIState.DRAFT},
+        )
+        if cached is not None:
+            return cached
+        conversation.model_config_id = model_config_id
+        return await self._commit(conversation, request_id, action="select_model")
 
     @serialized_mutation
     async def submit_turn(
@@ -358,6 +384,10 @@ class ConversationService:
         context: dict[str, object] = {
             "conversation_history_json": json.dumps(history, ensure_ascii=False),
         }
+        if conversation.user_id and conversation.model_config_id:
+            # DifyAgentGateway consumes and removes these internal fields before calling Dify.
+            context["__model_user_id"] = conversation.user_id
+            context["__model_config_id"] = conversation.model_config_id
         if conversation.story_card:
             context["current_story_card_json"] = conversation.story_card.model_dump_json()
         return context
@@ -574,6 +604,7 @@ class ConversationService:
     def _to_response(conversation: Conversation) -> ConversationResponse:
         return ConversationResponse(
             conversation_id=conversation.conversation_id,
+            model_config_id=conversation.model_config_id,
             version=conversation.version,
             ui_state=conversation.ui_state,
             message=conversation.message,

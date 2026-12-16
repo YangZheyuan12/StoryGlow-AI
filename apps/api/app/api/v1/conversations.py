@@ -3,10 +3,12 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Request, status
 
 from app.api.dependencies import (
+    CurrentUser,
     DeviceHeader,
     OwnedConversation,
     conversation_user,
     get_conversation_service,
+    get_model_config_service,
     get_quota_service,
 )
 from app.api.responses import (
@@ -21,16 +23,19 @@ from app.schemas import (
     CreateConversationRequest,
     GenerateDraftRequest,
     OrganizeConversationRequest,
+    SelectConversationModelRequest,
     SkipQuestionRequest,
     SubmitTurnRequest,
     UpdateStoryCardRequest,
 )
 from app.services.conversation import ConversationService
 from app.services.entities import User
+from app.services.model_configs import ModelConfigService
 from app.services.quota import QuotaService
 
 router = APIRouter(prefix="/conversations", tags=["conversations"])
 Service = Annotated[ConversationService, Depends(get_conversation_service)]
+Models = Annotated[ModelConfigService, Depends(get_model_config_service)]
 
 
 @router.post(
@@ -44,12 +49,19 @@ Service = Annotated[ConversationService, Depends(get_conversation_service)]
 async def create_conversation(
     body: CreateConversationRequest,
     service: Service,
+    models: Models,
     request: Request,
     user: Annotated[User | None, Depends(conversation_user)],
 ) -> ConversationResponse:
     profile = body.profile or (user.profile if user else None)
+    model_config_id = (
+        await models.initial_selection(user, body.model_config_id) if user is not None else None
+    )
     response = await service.create(
-        body.request_id, profile, user.user_id if user else None
+        body.request_id,
+        profile,
+        user.user_id if user else None,
+        model_config_id,
     )
     request.state.conversation_id = response.conversation_id
     return response
@@ -64,6 +76,29 @@ async def create_conversation(
 )
 async def get_conversation(conversation_id: OwnedConversation, service: Service) -> ConversationResponse:
     return await service.get(conversation_id)
+
+
+@router.patch(
+    "/{conversation_id}/model",
+    response_model=ConversationResponse,
+    operation_id="selectConversationModel",
+    summary="切换当前会话使用的模型",
+    responses=CONVERSATION_ERROR_RESPONSES,
+)
+async def select_conversation_model(
+    conversation_id: OwnedConversation,
+    body: SelectConversationModelRequest,
+    service: Service,
+    models: Models,
+    user: CurrentUser,
+) -> ConversationResponse:
+    model_config_id = await models.validate_selection(user, body.model_config_id)
+    return await service.select_model(
+        conversation_id,
+        request_id=body.request_id,
+        expected_version=body.expected_version,
+        model_config_id=model_config_id,
+    )
 
 
 @router.post(
@@ -171,7 +206,7 @@ async def generate_draft(
 ) -> ConversationResponse:
     # The first draft of a conversation uses the free allowance; regenerating it is free.
     reserved = False
-    if quota.enabled and (await service.get(conversation_id)).draft is None:
+    if quota.enabled and not (user and user.is_admin) and (await service.get(conversation_id)).draft is None:
         device_id = quota.validate_device_id(device_header)
         reserved = await quota.reserve(
             device_id=device_id,

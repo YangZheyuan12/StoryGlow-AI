@@ -1,3 +1,4 @@
+import asyncio
 import os
 from collections.abc import Iterator
 from uuid import uuid4
@@ -7,6 +8,8 @@ from fastapi.testclient import TestClient
 
 from app.core.settings import Settings
 from app.main import create_app
+from app.services.accounts import AccountService, InMemoryAccountRepository
+from app.services.repositories import InMemoryConversationRepository
 
 TEST_DATABASE_URL = os.getenv("TEST_DATABASE_URL")
 PASSWORD = "correct-horse-9"
@@ -166,3 +169,35 @@ def test_deleting_the_account_does_not_reset_the_device_allowance(client: TestCl
     fresh = new_user(client)
     blocked = generate(client, fresh, device_a, confirmed_conversation(client, fresh, device_a))
     assert blocked.status_code == 403
+
+
+def test_admin_has_unlimited_quota_and_does_not_need_device_id() -> None:
+    settings = Settings(
+        _env_file=None,
+        app_env="test",
+        auth_required=True,
+        storage_backend="memory",
+        agent_backend="mock",
+        free_generations_per_device=1,
+    )
+    account_repository = InMemoryAccountRepository()
+    accounts = AccountService(account_repository, InMemoryConversationRepository())
+    with TestClient(create_app(settings=settings, account_service=accounts)) as client:
+        session = new_user(client)
+        user = asyncio.run(account_repository.get_user(session["user"]["user_id"]))
+        assert user is not None
+        user.is_admin = True
+        asyncio.run(account_repository.update_user(user))
+
+        assert client.get("/api/v1/me", headers=headers(session, None)).json()["is_admin"] is True
+        assert client.get("/api/v1/me/quota", headers=headers(session, None)).json() == {
+            "limit": 0,
+            "used": 0,
+            "remaining": 0,
+            "unlimited": True,
+        }
+
+        first = confirmed_conversation(client, session, None)
+        second = confirmed_conversation(client, session, None)
+        assert generate(client, session, None, first).status_code == 200
+        assert generate(client, session, None, second).status_code == 200

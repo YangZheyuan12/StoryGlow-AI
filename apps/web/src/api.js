@@ -100,19 +100,31 @@ const legacyCommand = {
   generate_draft: 'confirm_card',
 }
 
-export async function createConversation(_clientId, profile) {
+export async function createConversation(_clientId, profile, modelConfigId = null) {
   if (usingMock) return createMockConversation(profile)
   if (contract === 'legacy') {
     const data = await request(path, 'POST', { client_id: _clientId })
     return normalizeLegacy(data)
   }
-  return request(path, 'POST', { request_id: createId(), profile: profile || null })
+  return request(path, 'POST', {
+    request_id: createId(),
+    profile: profile || null,
+    model_config_id: modelConfigId,
+  })
 }
 
 export async function getConversation(id) {
   if (usingMock) return getMockConversation(id)
   const data = await request(`${path}/${encodeURIComponent(id)}`)
   return contract === 'legacy' ? normalizeLegacy(data) : data
+}
+
+export async function selectConversationModel(id, version, modelConfigId) {
+  return request(`${path}/${encodeURIComponent(id)}/model`, 'PATCH', {
+    request_id: createId(),
+    expected_version: version,
+    model_config_id: modelConfigId || null,
+  })
 }
 
 function mutationBody(input) {
@@ -251,4 +263,50 @@ export async function deleteAccount(password) {
   // Only a successful deletion ends the session; a wrong password must keep the user signed in.
   await accountRequest('/api/v1/me/delete', 'POST', { password })
   clearSession()
+}
+
+// --- user model configuration and usage ------------------------------------------------
+
+export async function listModels() {
+  if (usingMock) return { items: [] }
+  return accountRequest('/api/v1/me/models')
+}
+
+export function createModel(payload) {
+  return accountRequest('/api/v1/me/models', 'POST', payload)
+}
+
+export function updateModel(modelConfigId, payload) {
+  return accountRequest(
+    `/api/v1/me/models/${encodeURIComponent(modelConfigId)}`,
+    'PATCH',
+    payload,
+  )
+}
+
+export function deleteModel(modelConfigId) {
+  return accountRequest(`/api/v1/me/models/${encodeURIComponent(modelConfigId)}`, 'DELETE')
+}
+
+export function setDefaultModel(modelConfigId) {
+  return accountRequest(
+    `/api/v1/me/models/${encodeURIComponent(modelConfigId)}/default`,
+    'POST',
+  )
+}
+
+export function testModel(modelConfigId) {
+  return accountRequest(
+    `/api/v1/me/models/${encodeURIComponent(modelConfigId)}/test`,
+    'POST',
+    undefined,
+    190000,
+  )
+}
+
+export function fetchModelUsage(conversationId = null, limit = 20) {
+  if (usingMock) return Promise.resolve(null)
+  const query = new URLSearchParams({ limit: String(limit) })
+  if (conversationId) query.set('conversation_id', conversationId)
+  return accountRequest(`/api/v1/me/model-usage?${query}`)
 }

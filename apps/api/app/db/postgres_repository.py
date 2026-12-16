@@ -103,6 +103,7 @@ class PostgresConversationRepository:
         values: dict[str, object] = {
             "creation_request_id": conversation.creation_request_id,
             "user_id": conversation.user_id,
+            "model_config_id": conversation.model_config_id,
             "version": conversation.version,
             "ui_state": conversation.ui_state.value,
             "message": conversation.message,
@@ -151,6 +152,7 @@ class PostgresConversationRepository:
             conversation_id=model.id,
             creation_request_id=model.creation_request_id,
             user_id=model.user_id,
+            model_config_id=model.model_config_id,
             created_at=model.created_at,
             updated_at=model.updated_at,
             version=model.version,

@@ -88,6 +88,55 @@ test('profile uses the registered nickname and persists edited nickname, occupat
   await expect(page.locator('.profile-top')).toContainText('退休教师 · 杭州')
 })
 
+test('configure multiple models, select one for a story, and show usage records', async ({ page }) => {
+  await register(page, uniqueName('models'), '模型测试')
+  await completeProfile(page)
+
+  await page.locator('.tabbar').getByRole('button', { name: /我的/ }).click()
+  await expect(page.getByTestId('model-settings')).toBeVisible()
+  await page.getByRole('button', { name: '添加模型' }).click()
+  const form = page.getByTestId('model-form')
+  await form.getByLabel('配置名称').fill('我的写作模型')
+  await form.getByLabel('接口地址').fill('https://models.example.invalid/v1')
+  await form.getByLabel('模型名称').fill('story-model-v1')
+  await form.getByLabel('API Key').fill('sk-e2e-secret-1234')
+  await form.getByRole('button', { name: '保存模型' }).click()
+
+  const settings = page.getByTestId('model-settings')
+  await expect(settings).toContainText('我的写作模型')
+  await expect(settings).toContainText('••••1234')
+  await expect(settings).not.toContainText('sk-e2e-secret-1234')
+  await expect(settings).toContainText('默认')
+
+  // Provider failures are shown as actionable UI feedback without exposing the saved key.
+  await page.route('**/api/v1/me/models/*/test', route => route.fulfill({
+    status: 502,
+    contentType: 'application/json',
+    body: JSON.stringify({
+      error: {
+        code: 'MODEL_CONNECTION_FAILED',
+        message: '模型连接测试失败，请检查接口地址、API Key 和模型名称。',
+        retryable: false,
+        request_id: 'e2e-model-test',
+        details: {},
+      },
+    }),
+  }))
+  await settings.getByRole('button', { name: '测试连接' }).click()
+  await expect(settings.getByRole('status')).toContainText('连接测试失败')
+
+  await page.locator('.tabbar').getByRole('button', { name: /设计/ }).click()
+  const picker = page.getByTestId('story-model-picker').getByLabel('本故事使用模型')
+  await picker.selectOption({ label: '我的写作模型 · story-model-v1' })
+  await expect(picker).toHaveValue(/mc_/)
+
+  await page.reload()
+  await expect(page.getByTestId('story-model-picker').getByLabel('本故事使用模型')).toHaveValue(/mc_/)
+  await page.locator('.tabbar').getByRole('button', { name: /我的/ }).click()
+  await expect(page.getByTestId('model-settings')).toContainText('账号累计')
+  await expect(page.getByTestId('model-settings')).toContainText('还没有自定义模型调用记录')
+})
+
 test('publish, read as another user, then export and delete the account', async ({
   browser,
   page,

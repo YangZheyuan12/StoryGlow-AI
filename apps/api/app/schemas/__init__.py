@@ -13,6 +13,7 @@ from app.schemas.conversation import (
     OrganizeConversationRequest,
     Question,
     QuestionSlot,
+    SelectConversationModelRequest,
     SkipQuestionRequest,
     StoryCard,
     SubmitTurnRequest,
@@ -22,6 +23,20 @@ from app.schemas.conversation import (
     VerificationStatus,
 )
 from app.schemas.errors import ErrorCode, ErrorDetail, ErrorResponse
+from app.schemas.model_config import (
+    CreateModelConfigRequest,
+    ModelConfigListResponse,
+    ModelConfigOut,
+    ModelConnectionTestResponse,
+    UpdateModelConfigRequest,
+)
+from app.schemas.model_proxy import (
+    ModelProxyMessage,
+    ModelProxyRequest,
+    ModelProxyResponse,
+    ModelProxyUsage,
+)
+from app.schemas.model_usage import ModelRunOut, ModelUsageResponse, ModelUsageTotals
 
 __all__ = [
     "ActionType",
@@ -31,6 +46,7 @@ __all__ = [
     "ConversationMessage",
     "ConversationResponse",
     "CreateConversationRequest",
+    "CreateModelConfigRequest",
     "Draft",
     "DraftVerification",
     "ErrorCode",
@@ -38,13 +54,25 @@ __all__ = [
     "ErrorResponse",
     "GenerateDraftRequest",
     "MessageRole",
+    "ModelConfigListResponse",
+    "ModelConfigOut",
+    "ModelConnectionTestResponse",
+    "ModelProxyMessage",
+    "ModelProxyRequest",
+    "ModelProxyResponse",
+    "ModelProxyUsage",
+    "ModelRunOut",
+    "ModelUsageResponse",
+    "ModelUsageTotals",
     "OrganizeConversationRequest",
     "Question",
     "QuestionSlot",
+    "SelectConversationModelRequest",
     "SkipQuestionRequest",
     "StoryCard",
     "SubmitTurnRequest",
     "UIState",
+    "UpdateModelConfigRequest",
     "UpdateStoryCardRequest",
     "UserProfile",
     "VerificationStatus",

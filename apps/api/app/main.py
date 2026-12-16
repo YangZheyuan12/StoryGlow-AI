@@ -17,6 +17,8 @@ from app.core import Settings, get_settings
 from app.core.request_logging import request_logging_middleware
 from app.db import (
     PostgresConversationRepository,
+    PostgresModelConfigRepository,
+    PostgresModelRunRepository,
     PostgresWorkflowRunRecorder,
     create_database_engine,
     create_session_factory,
@@ -29,6 +31,17 @@ from app.services.accounts import (
     InMemoryAccountRepository,
 )
 from app.services.conversation import ConversationService
+from app.services.model_configs import (
+    InMemoryModelConfigRepository,
+    ModelConfigRepository,
+    ModelConfigService,
+)
+from app.services.model_proxy import ModelProxyService, ModelRunTokenCodec
+from app.services.model_runs import (
+    InMemoryModelRunRepository,
+    ModelRunRepository,
+    ModelUsageService,
+)
 from app.services.quota import InMemoryQuotaRepository, QuotaRepository, QuotaService
 from app.services.repositories import ConversationRepository, InMemoryConversationRepository
 
@@ -39,6 +52,9 @@ def create_app(
     settings: Settings | None = None,
     account_service: AccountService | None = None,
     quota_service: QuotaService | None = None,
+    model_config_service: ModelConfigService | None = None,
+    model_proxy_service: ModelProxyService | None = None,
+    model_usage_service: ModelUsageService | None = None,
 ) -> FastAPI:
     configured_settings = settings or get_settings()
     database_engine: AsyncEngine | None = None
@@ -46,6 +62,18 @@ def create_app(
     account_repository: AccountRepository | None = None
     quota_repository: QuotaRepository | None = None
     conversation_repository: ConversationRepository | None = None
+    model_config_repository: ModelConfigRepository | None = None
+    model_run_repository: ModelRunRepository | None = None
+    token_codec = ModelRunTokenCodec(
+        configured_settings.model_proxy_signing_key,
+        ttl_seconds=configured_settings.model_proxy_token_ttl_seconds,
+    )
+    if configured_settings.model_proxy_enabled and len(
+        configured_settings.model_proxy_signing_key.encode()
+    ) < 32:
+        raise RuntimeError(
+            "MODEL_PROXY_ENABLED=true requires MODEL_PROXY_SIGNING_KEY of at least 32 bytes"
+        )
 
     if conversation_service is None:
         raw_keys: dict[str, str] = {}
@@ -72,10 +100,14 @@ def create_app(
             repository = PostgresConversationRepository(session_factory)
             account_repository = PostgresAccountRepository(session_factory)
             quota_repository = PostgresQuotaRepository(session_factory)
+            model_config_repository = PostgresModelConfigRepository(session_factory)
+            model_run_repository = PostgresModelRunRepository(session_factory)
         else:
             repository = InMemoryConversationRepository()
             account_repository = InMemoryAccountRepository()
             quota_repository = InMemoryQuotaRepository()
+            model_config_repository = InMemoryModelConfigRepository()
+            model_run_repository = InMemoryModelRunRepository()
 
         if configured_settings.agent_backend == "dify":
             client = DifyClient(
@@ -95,6 +127,9 @@ def create_app(
                 if session_factory is not None
                 else InMemoryWorkflowRunRecorder(),
                 workflow_version=configured_settings.dify_workflow_version,
+                model_run_token_issuer=(
+                    token_codec if configured_settings.model_proxy_enabled else None
+                ),
             )
             agent = dify_gateway
         else:
@@ -117,6 +152,23 @@ def create_app(
             invite_code=configured_settings.registration_invite_code,
         )
 
+    if model_config_service is None:
+        model_config_service = ModelConfigService(
+            model_config_repository or InMemoryModelConfigRepository(),
+            encryption_key=configured_settings.model_config_encryption_key,
+        )
+
+    if model_proxy_service is None:
+        model_proxy_service = ModelProxyService(
+            model_config_service,
+            model_run_repository or InMemoryModelRunRepository(),
+            token_codec,
+        )
+    if model_usage_service is None:
+        model_usage_service = ModelUsageService(
+            model_run_repository or InMemoryModelRunRepository()
+        )
+
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         logging.getLogger("uvicorn.error.storyglow.dify").info(
@@ -127,6 +179,8 @@ def create_app(
         yield
         if dify_gateway is not None:
             await dify_gateway.aclose()
+        await model_config_service.aclose()
+        await model_proxy_service.aclose()
         if database_engine is not None:
             await database_engine.dispose()
 
@@ -148,6 +202,9 @@ def create_app(
         )
     application.state.quota_service = quota_service
     application.state.account_service = account_service
+    application.state.model_config_service = model_config_service
+    application.state.model_proxy_service = model_proxy_service
+    application.state.model_usage_service = model_usage_service
     application.state.settings = configured_settings
     application.state.database_engine = database_engine
     application.state.agent_backend = configured_settings.agent_backend

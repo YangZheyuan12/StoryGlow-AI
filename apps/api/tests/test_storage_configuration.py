@@ -19,6 +19,19 @@ def test_memory_storage_is_the_safe_default() -> None:
     assert settings.storage_backend == "memory"
 
 
+def test_enabled_model_proxy_requires_a_strong_signing_key() -> None:
+    settings = Settings(
+        _env_file=None,
+        storage_backend="memory",
+        agent_backend="mock",
+        model_proxy_enabled=True,
+        model_proxy_signing_key="too-short",
+    )
+
+    with pytest.raises(RuntimeError, match="at least 32 bytes"):
+        create_app(settings=settings)
+
+
 def test_app_can_be_constructed_explicitly_in_memory_mode() -> None:
     application = create_app(settings=Settings(storage_backend="memory", _env_file=None))
     service = application.state.conversation_service

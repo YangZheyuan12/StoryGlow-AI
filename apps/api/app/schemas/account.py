@@ -68,6 +68,7 @@ class UserOut(ContractModel):
     user_id: str
     username: str
     display_name: str
+    is_admin: bool = False
     profile: UserProfile | None = None
     created_at: datetime
 
@@ -115,6 +116,7 @@ class CommunityListResponse(ContractModel):
 
 class ConversationExport(ContractModel):
     conversation_id: str
+    model_config_id: str | None = None
     ui_state: UIState
     profile: UserProfile | None = None
     messages: list[ConversationMessage] = Field(default_factory=list)

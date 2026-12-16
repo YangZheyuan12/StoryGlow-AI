@@ -8,6 +8,9 @@ from app.services.accounts import AccountService
 from app.services.conversation import ConversationService
 from app.services.entities import User
 from app.services.errors import DomainError
+from app.services.model_configs import ModelConfigService
+from app.services.model_proxy import ModelProxyService
+from app.services.model_runs import ModelUsageService
 from app.services.quota import QuotaService
 
 bearer_scheme = HTTPBearer(auto_error=False, description="登录后获得的会话令牌")
@@ -24,6 +27,18 @@ def get_quota_service(request: Request) -> QuotaService:
 
 def get_account_service(request: Request) -> AccountService:
     return request.app.state.account_service
+
+
+def get_model_config_service(request: Request) -> ModelConfigService:
+    return request.app.state.model_config_service
+
+
+def get_model_proxy_service(request: Request) -> ModelProxyService:
+    return request.app.state.model_proxy_service
+
+
+def get_model_usage_service(request: Request) -> ModelUsageService:
+    return request.app.state.model_usage_service
 
 
 async def require_user(

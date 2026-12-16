@@ -35,6 +35,7 @@ export default defineConfig({
         REGISTRATION_INVITE_CODE: 'e2e-invite',
         APP_ENV: 'test',
         FREE_GENERATIONS_PER_DEVICE: '1',
+        MODEL_CONFIG_ENCRYPTION_KEY: 'kTRa2CSawi2wjEnuQDd2MZiRaRMe7b2Kpd2MLPTWZnA=',
       },
     },
     {

@@ -122,6 +122,8 @@ async def get_my_quota(
     quota: Annotated[QuotaService, Depends(get_quota_service)],
     device_header: DeviceHeader = None,
 ) -> QuotaStatus:
+    if user.is_admin:
+        return QuotaStatus(limit=0, used=0, remaining=0, unlimited=True)
     valid = device_header and DEVICE_ID_PATTERN.fullmatch(device_header)
     device_id = device_header if valid else None
     return QuotaStatus(**await quota.status(device_id=device_id, user_id=user.user_id))

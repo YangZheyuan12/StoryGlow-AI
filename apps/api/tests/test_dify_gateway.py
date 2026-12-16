@@ -11,6 +11,7 @@ from app.agent.dify_gateway import DifyAgentGateway
 from app.agent.errors import DifyOutputError
 from app.agent.run_recorder import InMemoryWorkflowRunRecorder, WorkflowRunStatus
 from app.schemas import QuestionSlot, StoryCard, UserProfile
+from app.services.model_proxy import ModelRunTokenCodec
 
 
 def envelope(task: WorkflowTask, data: dict[str, object]) -> dict[str, object]:
@@ -91,6 +92,52 @@ async def test_gateway_validates_structured_output_and_records_success() -> None
     assert run.status is WorkflowRunStatus.SUCCEEDED
     assert run.task is WorkflowTask.ANALYZE_TURN
     assert "我第一次" not in run.input_summary
+
+
+@pytest.mark.asyncio
+async def test_gateway_replaces_internal_model_snapshot_with_signed_run_token() -> None:
+    codec = ModelRunTokenCodec("gateway-signing-key-with-more-than-32-bytes")
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        inputs = body["inputs"]
+        assert "__model_user_id" not in inputs
+        assert "__model_config_id" not in inputs
+        claims = codec.decode(inputs["model_proxy_token"])
+        assert claims.user_id == "u_owner"
+        assert claims.conversation_id == "c_snapshot"
+        assert claims.model_config_id == "mc_selected"
+        assert claims.task is WorkflowTask.ANALYZE_TURN
+        return dify_response(
+            envelope(
+                WorkflowTask.ANALYZE_TURN,
+                {
+                    "facts": {"title": "故事", "event": "一段经历。"},
+                    "missing_slots": [],
+                    "safety_flag": "safe",
+                },
+            )
+        )
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(handler), base_url="https://dify.test/v1/"
+    ) as http_client:
+        gateway = DifyAgentGateway(
+            make_client(http_client),
+            InMemoryWorkflowRunRecorder(),
+            model_run_token_issuer=codec,
+        )
+        result = await gateway.analyze_turn(
+            ["一段经历。"],
+            answer_slots=["event"],
+            conversation_id="c_snapshot",
+            context={
+                "__model_user_id": "u_owner",
+                "__model_config_id": "mc_selected",
+            },
+        )
+
+    assert result.facts.title == "故事"
 
 
 @pytest.mark.asyncio

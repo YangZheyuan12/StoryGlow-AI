@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 from time import monotonic
-from typing import TypeVar
+from typing import Protocol, TypeVar
 from uuid import uuid4
 
 from pydantic import BaseModel, ValidationError
@@ -25,6 +25,18 @@ from app.schemas import Draft, Question, QuestionSlot, StoryCard, UserProfile
 OutputModel = TypeVar("OutputModel", bound=BaseModel)
 
 
+class ModelRunTokenIssuer(Protocol):
+    def issue(
+        self,
+        *,
+        user_id: str,
+        conversation_id: str,
+        workflow_run_id: str,
+        task: WorkflowTask,
+        model_config_id: str,
+    ) -> str: ...
+
+
 class DifyAgentGateway:
     def __init__(
         self,
@@ -32,11 +44,13 @@ class DifyAgentGateway:
         recorder: WorkflowRunRecorder,
         *,
         workflow_version: str = AGENT_WORKFLOW_VERSION,
+        model_run_token_issuer: ModelRunTokenIssuer | None = None,
     ) -> None:
         self._usage = UsageLog()
         self._client = client
         self._recorder = recorder
         self._workflow_version = workflow_version
+        self._model_run_token_issuer = model_run_token_issuer
 
     async def opening_question(
         self, *, conversation_id: str, profile: UserProfile | None = None
@@ -163,6 +177,20 @@ class DifyAgentGateway:
         output_model: type[OutputModel],
     ) -> OutputModel:
         run_id = f"wr_{uuid4().hex}"
+        model_user_id = inputs.pop("__model_user_id", None)
+        model_config_id = inputs.pop("__model_config_id", None)
+        if (
+            self._model_run_token_issuer is not None
+            and isinstance(model_user_id, str)
+            and isinstance(model_config_id, str)
+        ):
+            inputs["model_proxy_token"] = self._model_run_token_issuer.issue(
+                user_id=model_user_id,
+                conversation_id=conversation_id,
+                workflow_run_id=run_id,
+                task=task,
+                model_config_id=model_config_id,
+            )
         await self._recorder.start(
             run_id=run_id,
             conversation_id=conversation_id,

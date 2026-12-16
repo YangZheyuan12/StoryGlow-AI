@@ -26,6 +26,7 @@ class PostgresAccountRepository:
                 username=user.username,
                 password_hash=user.password_hash,
                 display_name=user.display_name,
+                is_admin=user.is_admin,
                 age_range=profile.age_range if profile else None,
                 gender=profile.gender if profile else None,
                 occupation=profile.occupation if profile else None,
@@ -164,6 +165,7 @@ class PostgresAccountRepository:
             username=model.username,
             password_hash=model.password_hash,
             display_name=model.display_name,
+            is_admin=model.is_admin,
             profile=(
                 UserProfile(
                     ageRange=model.age_range,

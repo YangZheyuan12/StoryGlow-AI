@@ -125,6 +125,7 @@ class UserProfile(ContractModel):
 
 class ConversationResponse(ContractModel):
     conversation_id: str = Field(min_length=1, max_length=100)
+    model_config_id: str | None = Field(default=None, min_length=1, max_length=66)
     version: int = Field(ge=1)
     ui_state: UIState
     message: str = Field(min_length=1, max_length=500)
@@ -174,6 +175,11 @@ class MutationRequest(ContractModel):
 class CreateConversationRequest(ContractModel):
     request_id: UUID
     profile: UserProfile | None = None
+    model_config_id: str | None = Field(default=None, min_length=1, max_length=66)
+
+
+class SelectConversationModelRequest(MutationRequest):
+    model_config_id: str | None = Field(default=None, min_length=1, max_length=66)
 
 
 class SubmitTurnRequest(MutationRequest):
