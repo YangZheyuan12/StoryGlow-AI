@@ -1,6 +1,33 @@
 {
   "components": {
     "schemas": {
+      "AIAddition": {
+        "additionalProperties": false,
+        "properties": {
+          "text": {
+            "maxLength": 5000,
+            "minLength": 1,
+            "title": "Text",
+            "type": "string"
+          },
+          "type": {
+            "enum": [
+              "scene",
+              "emotion",
+              "action",
+              "reflection"
+            ],
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text",
+          "type"
+        ],
+        "title": "AIAddition",
+        "type": "object"
+      },
       "AccountExport": {
         "additionalProperties": false,
         "properties": {
@@ -560,6 +587,18 @@
       "Draft": {
         "additionalProperties": false,
         "properties": {
+          "confirmed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confirmed At"
+          },
           "content": {
             "maxLength": 5000,
             "minLength": 1,
@@ -580,6 +619,13 @@
       "DraftVerification": {
         "additionalProperties": false,
         "properties": {
+          "ai_additions": {
+            "items": {
+              "$ref": "#/components/schemas/AIAddition"
+            },
+            "title": "Ai Additions",
+            "type": "array"
+          },
           "issues": {
             "items": {
               "type": "string"
@@ -1471,6 +1517,49 @@
         "title": "RegisterRequest",
         "type": "object"
       },
+      "ReviewDraftRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "content": {
+            "anyOf": [
+              {
+                "maxLength": 5000,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Content"
+          },
+          "expected_version": {
+            "minimum": 1.0,
+            "title": "Expected Version",
+            "type": "integer"
+          },
+          "intent": {
+            "enum": [
+              "confirm",
+              "recheck"
+            ],
+            "title": "Intent",
+            "type": "string"
+          },
+          "request_id": {
+            "format": "uuid",
+            "title": "Request Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "request_id",
+          "expected_version",
+          "intent"
+        ],
+        "title": "ReviewDraftRequest",
+        "type": "object"
+      },
       "SelectConversationModelRequest": {
         "additionalProperties": false,
         "properties": {
@@ -1926,6 +2015,7 @@
       "VerificationStatus": {
         "enum": [
           "passed",
+          "needs_confirmation",
           "needs_revision"
         ],
         "title": "VerificationStatus",
@@ -2622,6 +2712,123 @@
           }
         ],
         "summary": "生成或重新生成短文",
+        "tags": [
+          "conversations"
+        ]
+      }
+    },
+    "/api/v1/conversations/{conversation_id}/draft/review": {
+      "post": {
+        "operationId": "reviewDraft",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "conversation_id",
+            "required": true,
+            "schema": {
+              "title": "Conversation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviewDraftRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConversationResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "未登录或登录已过期"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "免费生成额度已用完"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "会话不存在"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "当前步骤不允许或数据版本冲突"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "请求输入缺失或格式不正确"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "系统内部错误"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Agent 服务暂时不可用"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "确认本篇补充内容或重新核查修改后的正文",
         "tags": [
           "conversations"
         ]

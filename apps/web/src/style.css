@@ -652,3 +652,42 @@ input.input-error:not([type="checkbox"]):not([type="radio"]):not([type="file"]) 
 .call-detail { padding: 0 0 12px; font-size: 11px; }
 .call-detail > p { margin: 0 0 8px; color: var(--muted); }
 .call-detail pre { max-height: 160px; margin: 4px 0 10px; padding: 8px; overflow: auto; border-radius: 8px; background: var(--bg); color: var(--ink); font: 10px/1.5 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* Reading controls for the story flow */
+.app-shell { --reading: 17px; --helper: 15px; }
+.app-shell.enlarged { --reading: 21px; --helper: 18px; }
+.app-shell[data-theme="light"] { --muted: #505b78; }
+.size-switch {
+  background: var(--primary-soft);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  padding: 0 10px;
+  min-height: 44px;
+  font-size: 16px;
+  font-weight: 650;
+  border-radius: 12px;
+}
+.size-switch[aria-pressed="true"] { border-color: var(--primary); }
+.app-shell .screen :is(.bubble, .story-inline textarea, .story-inline input, .composer-box textarea, .check-panel) {
+  font-size: var(--reading);
+  line-height: 1.8;
+}
+.app-shell .screen :is(.hint-text, .notice-line, .form-panel label, .form-panel > p, .bubble small, .chip, .btn) {
+  font-size: var(--helper);
+  line-height: 1.6;
+}
+.app-shell .screen :is(.btn, .chip) { min-height: 46px; height: auto; white-space: normal; }
+.app-shell .screen .action-row { gap: 10px; }
+.app-shell .draft-wrap textarea { padding-bottom: 12px; }
+.app-shell .char-count { position: static; display: block; text-align: right; font-size: 14px; }
+.enlarged .screen :is(.card-head h2, .draft-title, .page-desc) { font-size: var(--reading); }
+.enlarged .story-inline .action-row .btn { flex: 1 1 100%; margin-left: 0; }
+.enlarged .card-head { flex-wrap: wrap; }
+.enlarged .story-inline { padding: 12px; }
+@media (max-width: 380px) {
+  .app-shell .topbar { padding: 0 8px; }
+  .app-shell .top-actions { gap: 2px; }
+  .app-shell .story-brand { font-size: 16px; gap: 3px; letter-spacing: 0; }
+  .app-shell .story-brand svg { width: 26px; }
+  .app-shell .size-switch { padding-inline: 6px; }
+}

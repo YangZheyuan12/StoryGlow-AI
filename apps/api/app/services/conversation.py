@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from asyncio import Lock
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
 from functools import wraps
 from typing import Concatenate, cast
 from uuid import UUID, uuid4
@@ -23,6 +24,7 @@ from app.schemas import (
     UIState,
     UserProfile,
 )
+from app.schemas.conversation import Draft, ReviewDraftRequest
 from app.services.entities import Conversation, InteractionRecord
 from app.services.errors import DomainError
 from app.services.repositories import (
@@ -348,8 +350,45 @@ class ConversationService:
                 conversation_id=conversation.conversation_id,
             )
         )
-        conversation.message = "短文已经生成，您可以重新生成或完成故事。"
+        conversation.message = self._draft_message(conversation.draft)
         return await self._commit(conversation, request_id, action="generate_draft")
+
+    @staticmethod
+    def _draft_message(draft: Draft) -> str:
+        if draft.approved:
+            return "这版故事可以复制、保存或分享了。"
+        return "有些细节可能和之前说的不太一样，您可以保留这版，也可以再改改。"
+
+    @serialized_mutation
+    async def review_draft(
+        self, conversation_id: str, body: ReviewDraftRequest
+    ) -> ConversationResponse:
+        conversation, cached = await self._prepare_mutation(
+            conversation_id,
+            request_id=body.request_id,
+            expected_version=body.expected_version,
+            allowed_states={UIState.DRAFT},
+        )
+        if cached is not None:
+            return cached
+        draft = conversation.draft
+        card = conversation.confirmed_story_card
+        if not draft or not card:
+            raise self._action_not_allowed(conversation, "请先生成故事。")
+        if body.intent == "confirm":
+            if draft.approved:
+                raise self._action_not_allowed(conversation, "这一版已经可以保存了。")
+            draft.confirmed_at = datetime.now(UTC)
+        else:
+            assert body.content is not None
+            conversation.draft = await self._agent_call(
+                self._agent.verify_draft(
+                    card, body.content.strip(), conversation_id=conversation_id,
+                    context=self._context(conversation),
+                )
+            )
+        conversation.message = self._draft_message(conversation.draft)
+        return await self._commit(conversation, body.request_id, action=f"draft_{body.intent}")
 
     @serialized_mutation
     async def complete(
@@ -366,6 +405,8 @@ class ConversationService:
         if conversation.draft is None:
             raise self._action_not_allowed(conversation, "请先生成短文，再完成故事。")
 
+        if not conversation.draft.approved:
+            raise self._action_not_allowed(conversation, "请先核对故事内容。")
         conversation.ui_state = UIState.COMPLETE
         conversation.message = "故事已经完成。"
         response = await self._commit(conversation, request_id, action="complete")
@@ -421,8 +462,16 @@ class ConversationService:
             )
             return
 
-        # In four-branch mode reply is an acknowledgement, not a question.
-        if not self._separate_questions and analysis.reply:
+        # V2.3 emits an explicit empty list for listening / pausing. Older
+        # workflows may omit missing_slots entirely and still need a question.
+        listen = (
+            self._separate_questions and not resume
+            and analysis.ready_to_generate is False
+            and "missing_slots" in analysis.model_fields_set
+            and not analysis.missing_slots
+            and bool(analysis.reply)
+        )
+        if (listen or not self._separate_questions) and analysis.reply:
             question = Question(
                 slot=next(iter(missing_slots), QuestionSlot.EVENT), text=analysis.reply
             )
@@ -450,7 +499,8 @@ class ConversationService:
         conversation.ui_state = UIState.QUESTION
         if conversation.story_card:
             conversation.story_card = analysis.facts.model_copy(deep=True)
-        conversation.follow_up_count += 1
+        if not listen:
+            conversation.follow_up_count += 1
         conversation.current_question = question
         conversation.message = question.text
         conversation.messages.append(
@@ -638,6 +688,8 @@ class ConversationService:
             return [
                 AvailableAction(type=ActionType.SUBMIT, label="继续聊天"),
                 AvailableAction(type=ActionType.REGENERATE, label="重新生成"),
-                AvailableAction(type=ActionType.FINISH, label="完成"),
-            ]
+            ] + (
+                [AvailableAction(type=ActionType.FINISH, label="完成")]
+                if conversation.draft and conversation.draft.approved else []
+            )
         return [AvailableAction(type=ActionType.RESTART, label="讲述新故事")]

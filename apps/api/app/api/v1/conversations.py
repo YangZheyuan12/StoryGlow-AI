@@ -28,6 +28,7 @@ from app.schemas import (
     SubmitTurnRequest,
     UpdateStoryCardRequest,
 )
+from app.schemas.conversation import ReviewDraftRequest
 from app.services.conversation import ConversationService
 from app.services.entities import User
 from app.services.model_configs import ModelConfigService
@@ -187,6 +188,19 @@ async def confirm_story_card(
         request_id=body.request_id,
         expected_version=body.expected_version,
     )
+
+
+@router.post(
+    "/{conversation_id}/draft/review",
+    response_model=ConversationResponse,
+    operation_id="reviewDraft",
+    summary="确认本篇补充内容或重新核查修改后的正文",
+    responses=CONVERSATION_ERROR_RESPONSES,
+)
+async def review_draft(
+    conversation_id: OwnedConversation, body: ReviewDraftRequest, service: Service
+) -> ConversationResponse:
+    return await service.review_draft(conversation_id, body)
 
 
 @router.post(

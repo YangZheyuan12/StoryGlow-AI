@@ -189,6 +189,16 @@ class MockAgentGateway:
         )
         return analysis.facts
 
+    async def verify_draft(
+        self,
+        story_card: StoryCard,
+        content: str,
+        *,
+        conversation_id: str,
+        context: dict[str, object] | None = None,
+    ) -> Draft:
+        return Draft(content=content, verification=DraftVerification(status=VerificationStatus.PASSED))
+
     async def write_draft(
         self,
         story_card: StoryCard,

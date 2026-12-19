@@ -5,7 +5,9 @@ from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
 
+from app.agent.mock_gateway import MockAgentGateway
 from app.main import create_app
+from app.schemas import Draft, DraftVerification
 
 ROOT_DIR = Path(__file__).resolve().parents[3]
 DEMO_STORY = json.loads(
@@ -238,3 +240,60 @@ def test_unknown_conversation_uses_unified_error(client: TestClient) -> None:
 
     assert response.status_code == 404
     assert response.json()["error"]["code"] == "CONVERSATION_NOT_FOUND"
+
+
+def test_review_changes_are_versioned(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def write(self, *args, **kwargs):
+        return Draft.model_validate({
+            "content": "第一次跳舞，我有点紧张。",
+            "verification": {
+                "status": "needs_confirmation",
+                "issues": [],
+                "ai_additions": [{"text": "我有点紧张", "type": "emotion"}],
+            },
+        })
+
+    async def verify(self, card, content, **kwargs):
+        assert card.event and kwargs["context"]["conversation_history_json"]
+        status = "needs_revision" if "冠军" in content else "passed"
+        return Draft(content=content, verification=DraftVerification.model_validate({"status": status}))
+
+    monkeypatch.setattr(MockAgentGateway, "write_draft", write)
+    monkeypatch.setattr(MockAgentGateway, "verify_draft", verify)
+    state = create_conversation(client)
+    path = "/api/v1/conversations/" + state["conversation_id"]
+
+    def post(route, code=200, **extra):
+        nonlocal state
+        res = client.post(path + route, json={**request_payload(state["version"]), **extra})
+        assert res.status_code == code, res.text
+        if code == 200:
+            state = res.json()
+
+    post("/turns", answer="第一次参加社区舞蹈队")
+    if state["ui_state"] == "question":
+        post("/organize")
+    post("/story-card/confirm")
+    post("/draft")
+    assert "finish" not in [a["type"] for a in state["actions"]]
+    post("/complete", 409)
+    post("/draft/review", 422, intent="confirm", content="替换")
+    old = state["version"]
+    post("/draft/review", intent="confirm")
+    assert state["draft"]["confirmed_at"]
+    assert state["draft"]["verification"]["status"] == "needs_confirmation"
+    assert "finish" in [a["type"] for a in state["actions"]]
+    post("/draft/review", 409, intent="confirm", expected_version=old)
+    post("/draft")
+    assert not state["draft"]["confirmed_at"]
+    post("/draft/review", intent="confirm")
+    post("/draft/review", intent="recheck", content="得了冠军")
+    assert not state["draft"]["confirmed_at"]
+    post("/complete", 409)
+    post("/draft/review", intent="confirm")
+    assert state["draft"]["verification"]["status"] == "needs_revision"
+    assert state["draft"]["confirmed_at"]
+    assert "finish" in [a["type"] for a in state["actions"]]
+    post("/draft/review", intent="recheck", content="第一次参加社区舞蹈队。")
+    post("/complete")
+    assert state["draft"]["content"] == "第一次参加社区舞蹈队。"

@@ -13,8 +13,8 @@ const path = '/api/v1/conversations'
 
 const timeouts = {
   default: 45000,
-  generate_draft: 90000,
-  regenerate: 90000,
+  generate_draft: 300000,
+  regenerate: 300000,
 }
 
 function authHeaders() {
@@ -185,6 +185,14 @@ export async function interact(id, input) {
         body,
         timeouts[input.command],
       )
+    case 'confirm_ai_additions':
+    case 'recheck_draft':
+      return request(`${conversationPath}/draft/review`, 'POST', {
+        ...body,
+        ...(input.command === 'confirm_ai_additions'
+          ? { intent: 'confirm' }
+          : { intent: 'recheck', content: input.payload.content }),
+      }, 150000)
     case 'finish':
       return request(`${conversationPath}/complete`, 'POST', body)
     default:

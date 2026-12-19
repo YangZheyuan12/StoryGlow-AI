@@ -10,7 +10,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Protocol
 from uuid import uuid4
 
-from app.schemas import ErrorCode, UserProfile, VerificationStatus
+from app.schemas import ErrorCode, UserProfile
 from app.schemas.account import (
     AccountExport,
     AuthResponse,
@@ -358,7 +358,7 @@ class AccountService:
                 message="请先生成并确认成稿，再发布到社区。",
                 status_code=409,
             )
-        if conversation.draft.verification.status is not VerificationStatus.PASSED:
+        if not conversation.draft.approved:
             raise DomainError(
                 code=ErrorCode.ACTION_NOT_ALLOWED,
                 message="成稿还有需要修改的地方，暂时不能发布。",

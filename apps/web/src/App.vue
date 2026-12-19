@@ -1,5 +1,6 @@
 <script setup>
 import { computed, nextTick, onMounted, ref } from 'vue'
+import ReadAloud from './ReadAloud.vue'
 import StoryCard from './StoryCard.vue'
 import ProfileForm from './ProfileForm.vue'
 import LibraryView from './LibraryView.vue'
@@ -37,7 +38,40 @@ const history = ref([])
 const input = ref('')
 const reviewCard = ref(null)
 const draft = ref('')
+const editingDraft = ref(false)
+async function editDraft() {
+  editingDraft.value = true
+  await nextTick()
+  composer.value?.focus()
+}
+const check = computed(() => state.value?.draft?.verification)
+const changed = computed(() => draft.value !== state.value?.draft?.content)
+const approved = computed(() => !changed.value && (
+  (check.value?.status === 'passed' && !check.value.ai_additions?.length) ||
+  !!state.value?.draft?.confirmed_at
+))
+// Show only excerpts present in this draft, never the evaluator's internal notes.
+const reminders = computed(() => {
+  const text = state.value?.draft?.content || ''
+  const excerpts = (check.value?.ai_additions || []).map(item => item.text)
+  for (const issue of check.value?.issues || []) {
+    for (const match of issue.matchAll(/[“「『"]([^”」』"]+)[”」』"]/gu)) {
+      excerpts.push(match[1])
+    }
+  }
+  return [...new Set(excerpts.filter(part => part.trim() && text.includes(part)))]
+})
+const largeText = ref(false)
+try { largeText.value = localStorage.getItem('storyglow.largeText') === '1' } catch {}
+function toggleTextSize() {
+  largeText.value = !largeText.value
+  try { localStorage.setItem('storyglow.largeText', largeText.value ? '1' : '0') } catch {}
+}
 const draftTitle = computed(() => state.value?.story_card?.title?.trim() || '')
+const spokenStory = computed(() => {
+  const title = draftTitle.value
+  return title && draft.value.split('\n')[0].trim() !== title ? [title, draft.value].join('\n') : draft.value
+})
 const busy = ref(false)
 const busyMessage = ref('')
 const error = ref('')
@@ -377,6 +411,7 @@ async function confirmDelete() {
 }
 
 async function publishCurrent() {
+  if (!approved.value) return
   if (!state.value || busy.value) return
   busy.value = true
   busyMessage.value = '正在发布到社区…'
@@ -473,6 +508,7 @@ function apply(response) {
     input.value = ''
   }
   cardOpen.value = false
+  editingDraft.value = false
   state.value = response
   draft.value = response.draft?.content ?? ''
   if (Array.isArray(response.messages) && response.messages.length) {
@@ -500,7 +536,7 @@ const questionText = response => response.question?.text || response.message
 
 async function start() {
   busy.value = true
-  busyMessage.value = '正在开始新的故事…'
+  busyMessage.value = '准备好了，咱们从一件小事聊起…'
   error.value = notice.value = ''
   try {
     const response = await createConversation(clientId, profile.value)
@@ -532,13 +568,16 @@ async function submit({ content = null, command = null, payload = null, request 
   busy.value = true
   busyMessage.value = {
     skip: '好的，正在换一个问题…',
-    organize: '正在整理故事要点…',
-    continue_chat: '正在想下一个问题…',
+    organize: '正在把您说的细节整理到故事卡里…',
+    continue_chat: '咱们接着聊，稍等一下…',
     back_to_card: '正在返回故事卡…',
     confirm_story_card: '正在确认故事卡…',
-    generate_draft: '正在生成并核对短文…',
-    regenerate: '正在重新生成并核对短文…',
-  }[body.command] || '请稍等，正在处理…'
+    generate_draft: '正在把您的回忆写成故事，写好后再帮您核对一遍…',
+    confirm_ai_additions: '正在保留您选的版本…',
+    recheck_draft: '正在帮您看看改好的故事…',
+    regenerate: '这次换个写法，看看您喜不喜欢…',
+    finish: '正在帮您收好这篇故事…',
+  }[body.command] || '请稍等，我在听…'
   error.value = notice.value = ''
   retryRequest.value = null
   try {
@@ -563,7 +602,9 @@ async function submit({ content = null, command = null, payload = null, request 
     }
     return true
   } catch (failure) {
-    error.value = failure.status === 404 ? '这段对话已失效，请重新开始。' : failure.message
+    error.value = failure.status === 404 ? '暂时找不到这段对话了，咱们重新开始吧。'
+      : !failure.status || failure.status >= 500 ? '刚才没能办好，请稍等一下，再试一次。'
+        : failure.message
     if (failure.status === 409) {
       try {
         const current = await getConversation(sessionId)
@@ -661,6 +702,7 @@ function retry() {
 }
 
 async function copy() {
+  if (!approved.value) return
   const body = draft.value.trim()
   if (!body) return
   const title = draftTitle.value
@@ -676,7 +718,7 @@ async function copy() {
       composer.value.select()
       notice.value = '已选中正文，您可以手动复制。'
     } else {
-      notice.value = '复制失败，请检查浏览器剪贴板权限。'
+      notice.value = '这次没能复制。您可以长按故事文字，选中后复制。'
     }
   }
 }
@@ -696,7 +738,7 @@ async function restoreOrStart() {
   if (!conversationId) return start()
 
   busy.value = true
-  busyMessage.value = '正在恢复上次的故事…'
+  busyMessage.value = '正在翻开您上次讲的故事…'
   try {
     const response = await getConversation(conversationId)
     apply(response)
@@ -737,7 +779,7 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div class="app-shell" :data-theme="theme">
+  <div class="app-shell" :class="{ enlarged: largeText }" :data-theme="theme">
     <div class="phone">
       <div class="status-bar"><span>9:41</span><span class="status-icons">●●●　▮</span></div>
 
@@ -755,6 +797,7 @@ onMounted(async () => {
         </div>
         <div v-else class="nav-title">{{ pageTitle }}</div>
         <div class="top-actions">
+          <button class="size-switch" type="button" aria-label="大字模式" :aria-pressed="largeText" @click="toggleTextSize">{{ largeText ? '标准字' : '大字' }}</button>
           <button class="icon-btn" type="button" aria-label="通知" @click="notify('暂无新通知')">♢<span class="dot"></span></button>
           <button class="icon-btn" type="button" aria-label="切换配色" @click="toggleTheme">✧</button>
           <button v-if="!guestDemo" class="avatar-btn" type="button" @click="switchTab('profile')">{{ avatarText }}</button>
@@ -767,10 +810,10 @@ onMounted(async () => {
         </section>
 
         <section v-show="signedIn && activeTab === 'design'" class="page-inner">
-          <div class="page-head">
+          <div v-if="phase !== 'draft' && phase !== 'complete'" class="page-head">
             <div>
               <h1>讲个新故事</h1>
-              <p>一次说一点就好。助手会帮您想起细节，最后整理成一篇可以复制的短文。</p>
+              <p>想起什么就说什么，咱们慢慢聊。等您讲好了，我来帮您写成故事。</p>
             </div>
             <div class="head-actions">
               <button class="btn btn-ghost" type="button" @click="notify('从一句话开始。打开故事卡生成短文，想补充时返回故事卡点「继续聊聊」。')">写作指引</button>
@@ -811,17 +854,19 @@ onMounted(async () => {
                 <small v-else-if="entry.role === 'edit'">您修改了故事卡</small>
                 <template v-else>
                 <div class="bubble-avatar">{{ entry.role === 'guide' ? '✧' : '您' }}</div>
-                <div class="bubble"><small>{{ entry.role === 'guide' ? '故事助手' : '您' }}</small>{{ entry.text }}</div>
+                <div class="bubble"><small>{{ entry.role === 'guide' ? '故事助手' : '您' }}</small>{{ entry.text }}
+                  <ReadAloud v-if="entry.role === 'guide' && phase !== 'draft' && activeTab === 'design' && signedIn && !busy" :text="entry.text" />
+                </div>
                 </template>
               </li>
             </ul>
             <div v-if="phase === 'review' && !cardOpen" class="card-prompt">
-              <span>故事卡已就绪，可以继续聊</span>
+              <span>故事卡整理好了，您也可以接着讲。</span>
               <button type="button" class="btn btn-ghost btn-sm" :disabled="busy || !!input.trim()" @click="openCard">打开故事卡</button>
             </div>
             <form v-if="phase === 'review' && cardOpen"  class="story-inline form-panel" @submit.prevent="confirm">
               <div class="card-head"><h2>故事卡</h2><button class="btn btn-ghost btn-sm" type="button" :disabled="busy" @click="cardOpen = false">收起故事卡</button></div>
-              <p class="hint-text">可直接修改。点「继续聊聊」让助手接着问，点生成即确认这张卡。</p>
+              <p class="hint-text">看看有没有要补充的地方。想再说几句，就点“继续聊聊”。</p>
               <div class="story-fields">
                 <div v-for="(field, index) in cardFields.filter(f => ['title', 'event'].includes(f.key) || state.story_card[f.key])" :key="field.key" class="story-field">
                   <label><span class="num">{{ index + 1 }}</span>{{ field.label }}</label>
@@ -836,33 +881,53 @@ onMounted(async () => {
             </form>
 
             <div v-else-if="phase === 'draft'" class="story-inline form-panel">
-              <div class="card-head"><h2>您的故事短文</h2><span class="badge badge-accent">可继续修改</span></div>
+              <div class="card-head"><h2>您的故事短文</h2></div>
               <template v-if="state?.draft">
                 <h3 v-if="draftTitle" class="draft-title">{{ draftTitle }}</h3>
-                <div class="draft-wrap">
-                  <textarea ref="composer" maxlength="5000" v-model="draft" rows="8"></textarea>
-                  <span class="char-count">{{ draft.length }} 字</span>
-                </div>
-                <p v-if="draft !== state.draft.content" class="hint-text">手动编辑仅用于复制。若要更新保存的故事，请返回故事卡修改后重新生成。</p>
-                <p v-for="issue in state.draft.verification?.issues" :key="issue" class="feedback">{{ issue }}</p>
-                <div class="notice-line">分享前请再看看：有没有写到自己或他人的姓名、电话、住址等隐私信息。</div>
-                <div class="action-row">
-                  <button class="btn btn-ghost" type="button" :disabled="busy" @click="runAction('back_to_card')">返回故事卡</button>
-                  <button v-if="can('regenerate')"  class="btn btn-ghost" type="button" :disabled="busy || !!input.trim()" @click="runAction('regenerate')">重新生成</button>
-                  <button class="btn btn-ghost" type="button" @click="copy">复制短文</button>
-                  <button
-                    v-if="!guestDemo && !usingMock && !published"
-                    class="btn btn-ghost"
-                    type="button"
-                    :disabled="busy || !!input.trim()"
-                    @click="publishCurrent"
-                  >发布到社区</button>
-                  <button v-if="can('finish')" class="btn btn-primary push" type="button" :disabled="busy || !!input.trim()" @click="runAction('finish')">完成并保存</button>
-                </div>
+                <section v-if="!approved && !editingDraft" class="check-panel" aria-live="polite">
+                  <strong>有个小提醒</strong>
+                  <p v-if="reminders.length"><template v-for="(part, index) in reminders" :key="index">{{ index ? '、' : '' }}<mark>“{{ part }}”</mark></template>和您之前讲的似乎有些不同。</p>
+                  <p v-else>故事里有些细节，和您之前讲的似乎有些不同。</p>
+                  <p>您看看，想保留这版，还是再改一改？</p>
+                </section>
+                <p v-else-if="approved && !editingDraft" class="hint-text" role="status">{{ state.draft.confirmed_at ? '已按您的选择保留这一版。' : '故事已经核对好了。' }}</p>
+                <template v-if="!editingDraft">
+                  <ReadAloud v-if="activeTab === 'design' && signedIn && !busy" :text="spokenStory" label="听听我的故事" />
+                  <div class="story-reading">{{ draft }}</div>
+                  <div class="draft-choices">
+                    <button v-if="approved && can('finish')" class="btn btn-primary" type="button" :disabled="busy || !!input.trim()" @click="runAction('finish')">满意，保存故事</button>
+                    <button v-else-if="!approved" class="btn btn-primary" type="button" :disabled="busy" @click="runAction('confirm_ai_additions')">保留这一版</button>
+                    <button class="btn btn-ghost" type="button" :disabled="busy" @click="editDraft">我还想改一改</button>
+                  </div>
+                  <details v-if="approved" class="story-share">
+                    <summary>复制与分享</summary>
+                    <div class="notice-line">分享前，看看有没有想留给自己的内容，比如姓名、电话或住址。</div>
+                    <div class="action-row">
+                      <button class="btn btn-ghost" type="button" :disabled="busy" @click="copy">复制短文</button>
+                      <button v-if="!guestDemo && !usingMock && !published" class="btn btn-ghost" type="button" :disabled="busy || !!input.trim()" @click="publishCurrent">发布到社区</button>
+                    </div>
+                  </details>
+                </template>
+                <template v-else>
+                  <p class="hint-text">您可以直接改下面的文字。想补充一段回忆，也可以回到故事卡接着聊。</p>
+                  <div class="draft-wrap">
+                    <textarea ref="composer" aria-label="故事正文" maxlength="5000" v-model="draft" :disabled="busy" rows="8"></textarea>
+                    <span class="char-count">{{ draft.length }} 字</span>
+                  </div>
+                  <div v-if="changed" class="draft-choices">
+                    <button class="btn btn-primary" type="button" :disabled="busy || !draft.trim()" @click="submit({ command: 'recheck_draft', payload: { content: draft } })">改好了，帮我再看看</button>
+                    <button class="btn btn-ghost" type="button" :disabled="busy" @click="draft = state.draft.content">撤销修改</button>
+                  </div>
+                  <div v-else class="draft-choices">
+                    <button class="btn btn-primary" type="button" :disabled="busy" @click="editingDraft = false">返回看故事</button>
+                    <button class="btn btn-ghost" type="button" :disabled="busy" @click="runAction('back_to_card')">回到故事卡补充细节</button>
+                    <button v-if="can('regenerate')" class="btn btn-ghost" type="button" :disabled="busy || !!input.trim()" @click="runAction('regenerate')">换一种写法</button>
+                  </div>
+                </template>
               </template>
               <template v-else>
-                <button class="btn btn-ghost" type="button" :disabled="busy" @click="runAction('back_to_card')">返回故事卡</button>
-                <button v-if="can('generate_draft')" class="btn btn-primary" type="button" :disabled="busy || !!input.trim()" @click="runAction('generate_draft')">生成短文</button>
+                <button class="btn btn-ghost" type="button" :disabled="busy" @click="runAction('back_to_card')">回到故事卡补充细节</button>
+                <button v-if="can('generate_draft')" class="btn btn-primary" type="button" :disabled="busy || !!input.trim()" @click="runAction('generate_draft')">帮我写成故事</button>
               </template>
             </div>
 
@@ -882,13 +947,14 @@ onMounted(async () => {
           <div v-else-if="phase === 'complete'" class="card done-box">
             <div class="done-icon">✓</div>
             <h3>这篇故事已经收好啦</h3>
+            <ReadAloud v-if="activeTab === 'design' && signedIn && !busy && draft" :text="spokenStory" label="听听我的故事" />
             <p>{{ state.message || '它现在在您的故事集里，也可以随时复制分享给朋友。' }}</p>
             <div class="action-row center">
               <button class="btn btn-primary" type="button" @click="start">讲一个新故事</button>
               <button v-if="!guestDemo" class="btn btn-ghost" type="button" @click="switchTab('community')">去社区看看</button>
-              <button class="btn btn-ghost" type="button" @click="copy">再复制一次</button>
+              <button class="btn btn-ghost" type="button" v-if="approved" @click="copy">复制故事</button>
               <button
-                v-if="!guestDemo && !usingMock && !published"
+                v-if="approved && !guestDemo && !usingMock && !published"
                 class="btn btn-ghost"
                 type="button"
                 :disabled="busy"
@@ -899,7 +965,7 @@ onMounted(async () => {
 
           <div v-if="error" class="feedback" role="alert">
             <p>{{ error }}</p>
-            <button v-if="retryRequest || !state" class="btn btn-ghost btn-sm" type="button" :disabled="busy" @click="retry">{{ retryRequest === 'start' ? '重新开始' : '重试' }}</button>
+            <button v-if="retryRequest || !state" class="btn btn-ghost btn-sm" type="button" :disabled="busy" @click="retry">{{ retryRequest === 'start' ? '重新开始' : '再试一次' }}</button>
           </div>
           <p v-if="busy || notice" class="status" role="status">{{ busy ? busyMessage : notice }}</p>
 
@@ -1047,3 +1113,15 @@ onMounted(async () => {
     <div v-if="toastText" class="toast">{{ toastText }}</div>
   </div>
 </template>
+
+<style scoped>
+.check-panel { background: #fff8e9; border: 1px solid #e8cf99; border-radius: 14px; padding: 1rem; line-height: 1.8; overflow-wrap: anywhere; color: #543c1c; }
+.check-panel { margin-bottom: 14px; }
+.check-panel p { margin: 6px 0 12px; }
+.check-panel mark { background: #ffe5a8; color: #543c1c; }
+ .story-reading { white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--reading); line-height: 1.85; margin: 12px 0 20px; }
+.draft-choices { display: grid; gap: 10px; }
+.draft-choices button { width: 100%; }
+.story-share { margin-top: 12px; border-top: 1px solid var(--line); }
+.story-share summary { cursor: pointer; color: var(--primary); text-align: center; padding: 12px 0; font-size: var(--helper); }
+</style>

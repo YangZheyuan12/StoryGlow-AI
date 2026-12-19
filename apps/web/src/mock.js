@@ -208,6 +208,10 @@ export function interactMock(id, input) {
         }
         session.message = '短文已经生成，您可以重新生成或完成故事。'
         break
+      case 'recheck_draft':
+        if (!session.draft || !input.payload?.content?.trim()) throw error(409, '请先填写正文。')
+        session.draft = { content: input.payload.content.trim(), verification: { status: 'passed', issues: [], ai_additions: [] } }
+        break
       case 'finish':
         if (session.phase !== 'draft' || !session.draft) throw error(409, '请先生成短文。')
         session.phase = 'complete'

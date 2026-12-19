@@ -42,6 +42,15 @@ class AgentGateway(Protocol):
 
     async def organize_story(self, answers: list[str], *, conversation_id: str) -> StoryCard: ...
 
+    async def verify_draft(
+        self,
+        story_card: StoryCard,
+        content: str,
+        *,
+        conversation_id: str,
+        context: dict[str, object] | None = None,
+    ) -> Draft: ...
+
     async def write_draft(
         self,
         story_card: StoryCard,

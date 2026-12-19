@@ -399,6 +399,12 @@ async def test_continuous_unified_chat_and_revision(caplog, separate) -> None:
                     "ready_to_generate": False, "reply": "当时谁陪着您？", "safety_flag": "safe",
                 }))
             assert history[-1]["role"] == "user"
+            if history[-1]["content"] == "让我想想":
+                return dify_response(envelope(task, {
+                    "facts": {"title": "故乡", "event": "故乡"},
+                    "missing_slots": [], "ready_to_generate": False,
+                    "reply": "好，您慢慢想。", "safety_flag": "safe",
+                }))
             ready = len(payload["answers"]) >= 5
             data = {
                 "facts": {"title": "故乡", "event": history[-1]["content"]},
@@ -431,7 +437,11 @@ async def test_continuous_unified_chat_and_revision(caplog, separate) -> None:
             nonlocal state
             state = await method(state.conversation_id, request_id=uuid4(), expected_version=state.version, **kwargs)
 
-        for i in range(4):
+        if separate:
+            await change(service.submit_turn, answer="让我想想")
+            assert state.question.text == "好，您慢慢想。"
+            assert len(calls) == 1
+        for i in range(3 if separate else 4):
             await change(service.submit_turn, answer=f"片段{i}")
             assert state.ui_state == "question"
             if separate:
@@ -456,7 +466,7 @@ async def test_continuous_unified_chat_and_revision(caplog, separate) -> None:
         await change(service.complete)
         logs = "\n".join(caplog.messages)
         assert logs.count("stage=draft") == 2
-        count = 16 if separate else 12
+        count = 15 if separate else 12
         assert f"stage=saved calls={count} attempts={count} failures=0" in logs
         assert f"reported_tokens=0 unknown_attempts={count}" in logs
         assert "intent=continue_chat" in logs and "verification=passed" in logs

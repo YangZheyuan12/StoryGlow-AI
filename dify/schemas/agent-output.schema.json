@@ -94,7 +94,19 @@
             "type": "object",
             "required": ["status", "issues"],
             "properties": {
-              "status": { "enum": ["passed", "needs_revision"] },
+              "status": { "enum": ["passed", "needs_confirmation", "needs_revision"] },
+                "ai_additions": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": ["text", "type"],
+                    "additionalProperties": false,
+                    "properties": {
+                      "text": { "type": "string", "minLength": 1 },
+                      "type": { "enum": ["scene", "emotion", "action", "reflection"] }
+                    }
+                  }
+                },
               "issues": { "type": "array", "items": { "type": "string" } }
             },
             "additionalProperties": false
