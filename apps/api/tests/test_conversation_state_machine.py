@@ -4,6 +4,7 @@ from uuid import uuid4
 
 import pytest
 
+from app.agent.contracts import AnalyzeTurnData
 from app.agent.mock_gateway import MockAgentGateway
 from app.schemas import ErrorCode, Question, UIState, UserProfile
 from app.services.conversation import ConversationService
@@ -209,3 +210,84 @@ async def test_version_conflict_does_not_mutate_state_or_call_agent() -> None:
     assert restored.version == conversation.version
     assert restored.answers == []
     assert agent.follow_up_calls == 0
+
+
+class InterviewAgent(MockAgentGateway):
+    def __init__(self):
+        self.prompts = 0
+
+    async def analyze_turn(self, answers, **kwargs):
+        return AnalyzeTurnData(
+            facts={"title": "学骑车", "event": answers[-1]},
+            ready_to_generate=False,
+            missing_slots=[] if len(answers) == 1 else ["scene"],
+            reply="六十二岁学会骑自行车，这件事我记下了。",
+            safety_flag="review" if "隐私" in answers[-1] else "safe",
+        )
+
+    async def follow_up_question(self, *args, **kwargs):
+        self.prompts += 1
+        return Question(slot="scene", text="当时发生了什么？")
+
+
+@pytest.mark.asyncio
+async def test_prompt_budget_and_explicit_resume():
+    agent = InterviewAgent()
+    service = ConversationService(InMemoryConversationRepository(), agent, separate_questions=True)
+    state = await service.create(uuid4())
+    for turn in range(1, 9):
+        state = await service.submit_turn(
+            state.conversation_id, request_id=uuid4(), expected_version=state.version,
+            answer=f"学骑车的片段{turn}",
+        )
+        if turn < 8:
+            assert state.question.text.startswith("当时发生了什么？")
+            assert ("整理故事" in state.message) == (turn in (3, 5))
+            assert ("不用每题都答" in state.message) == (turn == 5)
+    assert agent.prompts == 7
+    assert state.ui_state == UIState.REVIEW and state.question is None
+    assert state.story_card.event == "学骑车的片段8"
+    state = await service.organize(
+        state.conversation_id, request_id=uuid4(), expected_version=state.version,
+        intent="continue_chat",
+    )
+    assert state.ui_state == UIState.QUESTION and agent.prompts == 8
+    state = await service.submit_turn(
+        state.conversation_id, request_id=uuid4(), expected_version=state.version,
+        answer="其实是在公园。",
+    )
+    assert state.story_card.event == "其实是在公园。"
+    assert state.ui_state == UIState.REVIEW and agent.prompts == 8
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer", [
+    "不是小区，是公园，帮我整理一下吧。",
+    "其他没什么要补充的了，帮我整理一下吧。",
+    "帮我整理故事",
+    "隐私，请帮我整理。",
+])
+async def test_organize_without_extra_question(answer):
+    agent = InterviewAgent()
+    service = ConversationService(InMemoryConversationRepository(), agent, separate_questions=True)
+    state = await service.create(uuid4())
+    state = await service.submit_turn(
+        state.conversation_id, request_id=uuid4(), expected_version=state.version, answer=answer,
+    )
+    assert state.ui_state == UIState.REVIEW and agent.prompts == 0
+    assert state.story_card.event == answer
+    assert ("特别核对" in state.message) == ("隐私" in answer)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer", ["让我想想", "我还不想整理故事", "女儿说：“帮我整理一下吧。”"])
+async def test_pause_or_quoted_request_does_not_close(answer):
+    agent = InterviewAgent()
+    service = ConversationService(InMemoryConversationRepository(), agent, separate_questions=True)
+    state = await service.create(uuid4())
+    state = await service.submit_turn(
+        state.conversation_id, request_id=uuid4(), expected_version=state.version, answer=answer,
+    )
+    assert state.ui_state == UIState.QUESTION
+    if answer == "让我想想":
+        assert agent.prompts == 0

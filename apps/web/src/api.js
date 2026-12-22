@@ -1,4 +1,4 @@
-import { createMockConversation, getMockConversation, interactMock } from './mock.js'
+import { createMockConversation, getMockConversation, listMockConversations, interactMock } from './mock.js'
 import { createId } from './ids.js'
 import { clearSession, deviceId, readToken, saveSession, saveUser } from './auth.js'
 
@@ -235,7 +235,7 @@ export async function updateMe(payload) {
 }
 
 export async function listMyConversations() {
-  if (usingMock) return { items: [] }
+  if (usingMock) return { items: listMockConversations() }
   return accountRequest('/api/v1/me/conversations')
 }
 

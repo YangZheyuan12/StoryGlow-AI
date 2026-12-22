@@ -445,7 +445,7 @@ async def test_continuous_unified_chat_and_revision(caplog, separate) -> None:
             await change(service.submit_turn, answer=f"片段{i}")
             assert state.ui_state == "question"
             if separate:
-                assert state.question.text == "Where?"
+                assert state.question.text.splitlines()[0] == "Where?"
         await change(service.submit_turn, answer="南京")
         assert state.ui_state == "review"
         await change(service.organize, intent="continue_chat")

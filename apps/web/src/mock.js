@@ -12,7 +12,7 @@ const questions = {
 const actions = {
   question: [
     { type: 'submit', label: '提交' },
-    { type: 'skip', label: '跳过这题' },
+    { type: 'skip', label: '换个问题' },
     { type: 'organize', label: '整理故事' },
   ],
   review: [
@@ -32,8 +32,8 @@ function error(status, message) {
 function availableActions(session) {
   if (session.phase !== 'draft') return actions[session.phase]
   return session.draft
-    ? [{ type: 'regenerate', label: '重新生成' }, { type: 'finish', label: '完成' }]
-    : [{ type: 'generate_draft', label: '生成短文' }]
+    ? [{ type: 'regenerate', label: '换一种写法' }, { type: 'finish', label: '完成' }]
+    : [{ type: 'generate_draft', label: '写故事' }]
 }
 
 function snapshot(session) {
@@ -72,6 +72,17 @@ export function createMockConversation(profile) {
   return snapshot(session)
 }
 
+export function listMockConversations() {
+  return [...sessions.values()].reverse()
+    .filter(session => session.messages.some(entry => entry.role === 'user'))
+    .map(({ id, card, phase, draft }) => ({
+      conversation_id: id,
+      title: card.title || card.event.slice(0, 40) || '未命名故事',
+      ui_state: phase,
+      has_draft: Boolean(draft),
+    }))
+}
+
 export function getMockConversation(id) {
   const session = sessions.get(id)
   if (!session) throw error(404, '这段对话已结束，请重新开始。')
@@ -105,7 +116,7 @@ function review(session) {
   }
   session.phase = 'review'
   session.question = null
-  session.message = '故事卡已整理好，可以继续补充，也可以生成故事。'
+  session.message = '故事卡已整理好，可以继续补充，也可以写故事。'
   session.messages.push({ role: 'guide', text: session.message })
 }
 
@@ -191,29 +202,29 @@ export function interactMock(id, input) {
       case 'edit_story_card':
         if (session.phase !== 'review' || !input.payload?.story_card?.event?.trim()) throw error(409, '当前无法修改故事卡。')
         session.card = structuredClone(input.payload.story_card)
-        session.message = '故事卡已更新，请确认无误后再生成短文。'
+        session.message = '故事卡已更新，请确认无误后再写故事。'
         break
       case 'confirm_story_card':
         if (session.phase !== 'review') throw error(409, '当前无法确认故事卡。')
         session.phase = 'draft'
         session.draft = null
-        session.message = '故事卡已确认，可以生成短文。'
+        session.message = '故事卡已确认，可以写故事。'
         break
       case 'generate_draft':
       case 'regenerate':
-        if (session.phase !== 'draft') throw error(409, '当前无法生成短文。')
+        if (session.phase !== 'draft') throw error(409, '当前无法写故事。')
         session.draft = {
           content: writeDraft(session.card),
           verification: { status: 'passed', issues: [] },
         }
-        session.message = '短文已经生成，您可以重新生成或完成故事。'
+        session.message = '故事写好了，您可以换一种写法，也可以完成并保存。'
         break
       case 'recheck_draft':
         if (!session.draft || !input.payload?.content?.trim()) throw error(409, '请先填写正文。')
         session.draft = { content: input.payload.content.trim(), verification: { status: 'passed', issues: [], ai_additions: [] } }
         break
       case 'finish':
-        if (session.phase !== 'draft' || !session.draft) throw error(409, '请先生成短文。')
+        if (session.phase !== 'draft' || !session.draft) throw error(409, '请先写故事。')
         session.phase = 'complete'
         session.message = '故事已经完成。'
         break
