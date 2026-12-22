@@ -99,6 +99,18 @@ class ConversationListResponse(ContractModel):
     items: list[ConversationSummary]
 
 
+class ProfileStats(ContractModel):
+    stories_written: int = 0
+    material_favorites: int = 0
+    likes_received: int = 0
+
+
+class ProfileOverview(ContractModel):
+    stats: ProfileStats
+    recent_stories: list[ConversationSummary]
+    favorite_material_ids: list[str] = Field(default_factory=list)
+
+
 class PublishedStoryOut(ContractModel):
     story_id: str
     title: str
@@ -107,6 +119,14 @@ class PublishedStoryOut(ContractModel):
     published_at: datetime
     mine: bool = False
     conversation_id: str | None = None
+    likes: int = 0
+    liked: bool = False
+
+
+class StoryLikeResponse(ContractModel):
+    story_id: str
+    likes: int
+    liked: bool
 
 
 class CommunityListResponse(ContractModel):

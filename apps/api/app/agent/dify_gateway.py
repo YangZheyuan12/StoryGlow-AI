@@ -75,11 +75,20 @@ class DifyAgentGateway:
         profile: UserProfile | None = None,
         context: dict[str, object] | None = None,
     ) -> AnalyzeTurnData:
+        context_inputs = dict(context or {})
+        context_inputs.setdefault(
+            "conversation_history_json",
+            json.dumps(
+                [{"role": "user", "content": answer} for answer in answers],
+                ensure_ascii=False,
+            ),
+        )
+        context_inputs.setdefault("intent", "turn")
         return await self._execute(
             task=WorkflowTask.ANALYZE_TURN,
             conversation_id=conversation_id,
             inputs={
-                **(context or {}),
+                **context_inputs,
                 "answers_json": json.dumps(answers, ensure_ascii=False),
                 "answer_slots_json": json.dumps(answer_slots, ensure_ascii=False),
                 "profile_json": profile.model_dump_json(by_alias=True) if profile else "null",
@@ -105,7 +114,8 @@ class DifyAgentGateway:
                 **(context or {}),
                 "answers_json": json.dumps(answers, ensure_ascii=False),
                 "answer_slots_json": json.dumps(answer_slots, ensure_ascii=False),
-                "follow_up_index": follow_up_index,
+                # Dify's text-input variables reject JSON numbers with HTTP 400.
+                "follow_up_index": str(follow_up_index),
                 "facts_json": analysis.facts.model_dump_json(),
                 "missing_slots_json": json.dumps(
                     [slot.value for slot in analysis.missing_slots],
@@ -129,6 +139,7 @@ class DifyAgentGateway:
             answer_slots=[slot.value for slot in fallback_slots],
             profile=None,
             conversation_id=conversation_id,
+            context={"intent": "organize"},
         )
         return data.facts
 
@@ -140,13 +151,17 @@ class DifyAgentGateway:
         context: dict[str, object] | None = None,
     ) -> Draft:
         story_card_json = story_card.model_dump_json()
+        context_inputs = dict(context or {})
+        target_min = int(context_inputs.pop("__draft_target_min", 500))
+        target_max = int(context_inputs.pop("__draft_target_max", 800))
+        style = f"warm_natural_story_{target_min}_to_{target_max}_chars"
         written = await self._execute(
             task=WorkflowTask.WRITE_DRAFT,
             conversation_id=conversation_id,
             inputs={
-                **(context or {}),
+                **context_inputs,
                 "story_card_json": story_card_json,
-                "style": "concise_social_post",
+                "style": style[:80],
             },
             output_model=WriteDraftData,
         )
@@ -154,7 +169,7 @@ class DifyAgentGateway:
             task=WorkflowTask.VERIFY_DRAFT,
             conversation_id=conversation_id,
             inputs={
-                **(context or {}),
+                **context_inputs,
                 "story_card_json": story_card_json,
                 "draft": written.content,
             },
@@ -209,6 +224,8 @@ class DifyAgentGateway:
                 user=conversation_id,
                 usage=usage,
             )
+            if task is WorkflowTask.ANALYZE_TURN:
+                self._fill_missing_story_title(raw_output)
             envelope = AgentOutputEnvelope.model_validate(raw_output)
             if envelope.task is not task:
                 raise DifyOutputError("task_mismatch", "Dify returned the wrong task output")
@@ -248,6 +265,26 @@ class DifyAgentGateway:
 
         await self._finish(run_id, started, WorkflowRunStatus.SUCCEEDED, None)
         return data
+
+    @staticmethod
+    def _fill_missing_story_title(raw_output: dict[str, object]) -> None:
+        """Keep an otherwise valid analysis when a model returns a null title."""
+        data = raw_output.get("data")
+        if not isinstance(data, dict):
+            return
+        facts = data.get("facts")
+        if not isinstance(facts, dict):
+            return
+        title = facts.get("title")
+        if isinstance(title, str) and title.strip():
+            facts["title"] = title.strip()
+            return
+        event = facts.get("event")
+        if isinstance(event, str):
+            fallback = " ".join(event.split()).strip(" ，,。！？!?；;")
+        else:
+            fallback = ""
+        facts["title"] = fallback[:40] or "待整理的故事"
 
     async def _finish(
         self,

@@ -95,6 +95,46 @@ async def test_gateway_validates_structured_output_and_records_success() -> None
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("empty_title", [None, "", "   "])
+async def test_gateway_fills_missing_story_title_from_event(empty_title: object) -> None:
+    async def handler(_: httpx.Request) -> httpx.Response:
+        return dify_response(
+            envelope(
+                WorkflowTask.ANALYZE_TURN,
+                {
+                    "facts": {
+                        "title": empty_title,
+                        "event": "我和老伴儿一起晒太阳。",
+                        "action": None,
+                        "result": None,
+                        "feeling": None,
+                    },
+                    "missing_slots": ["scene", "action", "result", "feeling"],
+                    "safety_flag": "safe",
+                    "estimated_draft_chars": 120,
+                    "ready_to_generate": False,
+                    "reply": "那次晒太阳是在什么时候、什么地方呢？",
+                },
+            )
+        )
+
+    recorder = InMemoryWorkflowRunRecorder()
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(handler), base_url="https://dify.test/v1/"
+    ) as http_client:
+        gateway = DifyAgentGateway(make_client(http_client), recorder)
+        result = await gateway.analyze_turn(
+            ["我和老伴儿一起晒太阳。"],
+            answer_slots=["event"],
+            conversation_id="c_test",
+        )
+
+    assert result.facts.title == "我和老伴儿一起晒太阳"
+    run = next(iter(recorder.runs.values()))
+    assert run.status is WorkflowRunStatus.SUCCEEDED
+
+
+@pytest.mark.asyncio
 async def test_gateway_replaces_internal_model_snapshot_with_signed_run_token() -> None:
     codec = ModelRunTokenCodec("gateway-signing-key-with-more-than-32-bytes")
 
@@ -211,6 +251,7 @@ async def test_follow_up_receives_analyzed_missing_slots() -> None:
         assert json.loads(inputs["missing_slots_json"]) == ["action", "feeling"]
         assert json.loads(inputs["facts_json"])["event"] == "我参加了社区活动。"
         assert json.loads(inputs["profile_json"])["hobbies"] == ["跳舞"]
+        assert inputs["follow_up_index"] == "0"
         return dify_response(
             envelope(
                 WorkflowTask.COMPOSE_QUESTION,
@@ -301,11 +342,11 @@ async def test_unified_workflow_round_trip() -> None:
         if task == WorkflowTask.ANALYZE_TURN:
             data = {"facts": card.model_dump(), "missing_slots": ["action"], "safety_flag": "safe"}
         elif task == WorkflowTask.COMPOSE_QUESTION:
-            assert payload["follow_up_index"] == 0
+            assert payload["follow_up_index"] == "0"
             assert payload["missing_slots"] == ["action"]
             data = {"question": {"slot": "action", "text": "您做了什么？"}}
         elif task == WorkflowTask.WRITE_DRAFT:
-            assert payload["style"] == "concise_social_post"
+            assert payload["style"] == "warm_natural_story_500_to_800_chars"
             data = {"content": event}
         else:
             assert payload["draft"] == event
@@ -377,32 +418,38 @@ async def test_continuous_unified_chat_and_revision(caplog, separate) -> None:
         payload = json.loads(inputs["payload_json"])
         calls.append((task, payload))
         history = payload["conversation_history"]
-        assert history[0]["role"] == "assistant"
+        assert 1 <= len(history) <= 4
         if task == WorkflowTask.COMPOSE_QUESTION:
             assert separate
-            if payload["intent"] == "continue_chat":
-                assert payload["current_story_card"] == payload["facts"]
-                assert history[-1]["role"] == "assistant"
-                question = "Who?"
-            else:
-                assert payload["intent"] == "turn"
-                assert history[-1]["content"] == payload["facts"]["event"]
-                assert history[-2]["role"] == "assistant"
-                question = "Where?"
-            return dify_response(envelope(task, {"question": {"slot": "scene", "text": question}}))
+            question = (
+                "当时谁陪着您？"
+                if payload["intent"] == "continue_chat"
+                else "还记得什么？"
+            )
+            return dify_response(
+                envelope(task, {"question": {"slot": "scene", "text": question}})
+            )
         if task == WorkflowTask.ANALYZE_TURN:
+            if payload.get("current_story_card") is not None:
+                assert len(payload["answers"]) <= 2
             if payload["intent"] == "continue_chat":
-                assert not separate
                 assert history[-1]["role"] == "assistant"
                 return dify_response(envelope(task, {
                     "facts": payload["current_story_card"],
-                    "ready_to_generate": False, "reply": "当时谁陪着您？", "safety_flag": "safe",
+                    "ready_to_generate": False, "estimated_draft_chars": 300,
+                    "reply": "当时谁陪着您？", "safety_flag": "safe",
                 }))
-            assert history[-1]["role"] == "user"
-            ready = len(payload["answers"]) >= 5
+            if payload["intent"] == "organize":
+                event = payload["answers"][-1]
+            else:
+                assert history[-1]["role"] == "user"
+                event = history[-1]["content"]
+            analyze_calls = sum(1 for called_task, _ in calls if called_task is task)
+            ready = analyze_calls >= 5
             data = {
-                "facts": {"title": "故乡", "event": history[-1]["content"]},
+                "facts": {"title": "故乡", "event": event},
                 "ready_to_generate": ready,
+                "estimated_draft_chars": 620 if ready else 300,
                 "reply": "已经整理好了。" if ready else "还记得什么？",
                 "safety_flag": "safe",
             }
@@ -434,29 +481,45 @@ async def test_continuous_unified_chat_and_revision(caplog, separate) -> None:
         for i in range(4):
             await change(service.submit_turn, answer=f"片段{i}")
             assert state.ui_state == "question"
-            if separate:
-                assert state.question.text == "Where?"
+            assert state.question.text == "还记得什么？"
         await change(service.submit_turn, answer="南京")
+        assert state.ui_state == "question"
+        if separate:
+            assert state.question.text == "还记得什么？\n要我帮您先写一篇故事看看吗？"
+        else:
+            assert state.question is None
+            assert "预计可整理成约620字" in state.message
+        await change(service.organize)
         assert state.ui_state == "review"
         await change(service.organize, intent="continue_chat")
         assert state.ui_state == "question"
-        assert state.question.text == ("Who?" if separate else "当时谁陪着您？")
+        expected_question = "当时谁陪着您？"
+        if not separate:
+            expected_question += "\n要我帮您先写一篇故事看看吗？"
+        assert state.question.text == expected_question
         assert state.story_card.event == "南京"
         await change(service.submit_turn, answer="苏州")
         assert calls[-1][1]["current_story_card"]["event"] == "南京"
+        assert state.ui_state == "question"
+        assert state.story_card.event == "苏州"
+        await change(service.organize)
         await change(service.confirm_story_card)
         await change(service.generate_draft)
         assert state.draft.content == "苏州"
         await change(service.submit_turn, answer="杭州")
         assert state.draft is None
         assert calls[-1][1]["conversation_history"][-2] == {"role": "draft", "content": "苏州"}
+        assert state.ui_state == "question"
+        assert state.story_card.event == "杭州"
+        await change(service.organize)
         await change(service.confirm_story_card)
         await change(service.generate_draft)
         assert state.draft.content == "杭州"
         await change(service.complete)
         logs = "\n".join(caplog.messages)
+        # Draft length is a writing target, not a backend retry or publishing gate.
         assert logs.count("stage=draft") == 2
-        count = 16 if separate else 12
+        count = len(calls)
         assert f"stage=saved calls={count} attempts={count} failures=0" in logs
         assert f"reported_tokens=0 unknown_attempts={count}" in logs
         assert "intent=continue_chat" in logs and "verification=passed" in logs

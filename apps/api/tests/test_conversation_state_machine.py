@@ -5,7 +5,15 @@ from uuid import uuid4
 import pytest
 
 from app.agent.mock_gateway import MockAgentGateway
-from app.schemas import ErrorCode, Question, UIState, UserProfile
+from app.schemas import (
+    Draft,
+    DraftVerification,
+    ErrorCode,
+    Question,
+    UIState,
+    UserProfile,
+    VerificationStatus,
+)
 from app.services.conversation import ConversationService
 from app.services.errors import DomainError
 from app.services.repositories import InMemoryConversationRepository
@@ -42,6 +50,7 @@ class CountingAgent(MockAgentGateway):
         answer_slots: list[str],
         analysis,
         conversation_id: str,
+        context=None,
         profile=None,
     ) -> Question:
         self.follow_up_calls += 1
@@ -51,12 +60,42 @@ class CountingAgent(MockAgentGateway):
             answer_slots=answer_slots,
             analysis=analysis,
             conversation_id=conversation_id,
+            context=context,
             profile=profile,
         )
 
 
+class ShortDraftAgent(MockAgentGateway):
+    def __init__(self) -> None:
+        self.write_calls = 0
+
+    async def write_draft(self, story_card, *, conversation_id, context=None) -> Draft:
+        del story_card, conversation_id, context
+        self.write_calls += 1
+        content = "短" * 120
+        return Draft(
+            content=content,
+            verification=DraftVerification(
+                status=VerificationStatus.PASSED,
+                issues=[],
+            ),
+        )
+
+
+class ReplyingAgent(CountingAgent):
+    def __init__(self, reply: str) -> None:
+        super().__init__()
+        self.reply = reply
+
+    async def analyze_turn(self, *args, **kwargs):
+        analysis = await super().analyze_turn(*args, **kwargs)
+        return analysis.model_copy(
+            update={"reply": self.reply, "ready_to_generate": False}
+        )
+
+
 @pytest.mark.asyncio
-async def test_question_state_can_continue_past_three_follow_ups() -> None:
+async def test_question_state_stops_following_up_when_estimated_length_is_ready() -> None:
     repository = InMemoryConversationRepository()
     agent = CountingAgent()
     service = ConversationService(repository, agent)
@@ -71,8 +110,11 @@ async def test_question_state_can_continue_past_three_follow_ups() -> None:
         )
         assert conversation.ui_state is UIState.QUESTION
 
-    assert agent.follow_up_calls == 4
+    assert agent.follow_up_calls == 3
     assert agent.analyze_calls == 4
+    assert conversation.question is None
+    assert "预计可整理成约" in conversation.message
+    assert "skip" not in {action.type.value for action in conversation.actions}
     conversation = await service.organize(
         conversation.conversation_id, request_id=uuid4(), expected_version=conversation.version
     )
@@ -81,7 +123,7 @@ async def test_question_state_can_continue_past_three_follow_ups() -> None:
 
 
 @pytest.mark.asyncio
-async def test_complete_first_answer_moves_directly_to_review() -> None:
+async def test_complete_first_answer_stays_in_chat_until_user_organizes() -> None:
     repository = InMemoryConversationRepository()
     agent = CountingAgent()
     service = ConversationService(repository, agent)
@@ -97,11 +139,150 @@ async def test_complete_first_answer_moves_directly_to_review() -> None:
         ),
     )
 
+    assert conversation.ui_state is UIState.QUESTION
+    assert conversation.question is None
+    assert "预计可整理成约" in conversation.message
+    assert conversation.story_card is None
+    assert agent.analyze_calls == 1
+    assert agent.follow_up_calls == 0
+
+    conversation = await service.organize(
+        conversation.conversation_id,
+        request_id=uuid4(),
+        expected_version=conversation.version,
+    )
+    assert conversation.ui_state is UIState.REVIEW
+    assert conversation.story_card is not None
+
+
+@pytest.mark.asyncio
+async def test_fifth_follow_up_offers_to_write_a_story_once() -> None:
+    repository = InMemoryConversationRepository()
+    service = ConversationService(
+        repository,
+        MockAgentGateway(),
+        separate_questions=True,
+    )
+    conversation = await service.create(uuid4())
+
+    offer = "要我帮您先写一篇故事看看吗？"
+    for index in range(5):
+        conversation = await service.submit_turn(
+            conversation.conversation_id,
+            request_id=uuid4(),
+            expected_version=conversation.version,
+            answer=f"第 {index + 1} 次补充的故事细节。",
+        )
+        if index < 4:
+            assert offer not in conversation.message
+
+    assert offer in conversation.message
+    assert conversation.question is not None
+    assert conversation.question.text == conversation.message
+
+    conversation = await service.submit_turn(
+        conversation.conversation_id,
+        request_id=uuid4(),
+        expected_version=conversation.version,
+        answer="我还想再补充一点。",
+    )
+    assert offer not in conversation.message
+    stored = await repository.get(conversation.conversation_id)
+    assert stored is not None
+    assert stored.follow_up_count == 6
+    assert sum(offer in message.text for message in stored.messages) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reply", ["写一篇故事", "先写一篇故事看看吧", "好的"])
+async def test_reply_to_draft_offer_opens_story_card_without_becoming_a_fact(
+    reply: str,
+) -> None:
+    repository = InMemoryConversationRepository()
+    service = ConversationService(
+        repository,
+        MockAgentGateway(),
+        separate_questions=True,
+    )
+    conversation = await service.create(uuid4())
+    for index in range(5):
+        conversation = await service.submit_turn(
+            conversation.conversation_id,
+            request_id=uuid4(),
+            expected_version=conversation.version,
+            answer=f"第 {index + 1} 次补充的故事细节。",
+        )
+
+    conversation = await service.submit_turn(
+        conversation.conversation_id,
+        request_id=uuid4(),
+        expected_version=conversation.version,
+        answer=reply,
+    )
+
     assert conversation.ui_state is UIState.REVIEW
     assert conversation.question is None
     assert conversation.story_card is not None
-    assert agent.analyze_calls == 1
-    assert agent.follow_up_calls == 0
+    assert conversation.message == "已根据目前内容整理成故事卡，请核对后确认。"
+    stored = await repository.get(conversation.conversation_id)
+    assert stored is not None
+    assert reply not in stored.answers
+    assert stored.follow_up_count == 5
+
+
+@pytest.mark.asyncio
+async def test_story_request_before_offer_remains_an_ordinary_answer() -> None:
+    repository = InMemoryConversationRepository()
+    service = ConversationService(
+        repository,
+        MockAgentGateway(),
+        separate_questions=True,
+    )
+    conversation = await service.create(uuid4())
+
+    conversation = await service.submit_turn(
+        conversation.conversation_id,
+        request_id=uuid4(),
+        expected_version=conversation.version,
+        answer="写一篇故事",
+    )
+
+    assert conversation.ui_state is UIState.QUESTION
+    stored = await repository.get(conversation.conversation_id)
+    assert stored is not None
+    assert stored.answers == ["写一篇故事"]
+
+
+@pytest.mark.asyncio
+async def test_short_draft_is_not_rejected_or_rewritten_by_the_backend() -> None:
+    agent = ShortDraftAgent()
+    service = ConversationService(InMemoryConversationRepository(), agent)
+    conversation = await service.create(uuid4())
+    conversation = await service.submit_turn(
+        conversation.conversation_id,
+        request_id=uuid4(),
+        expected_version=conversation.version,
+        answer="去年我第一次参加社区舞蹈课。",
+    )
+    conversation = await service.organize(
+        conversation.conversation_id,
+        request_id=uuid4(),
+        expected_version=conversation.version,
+    )
+    conversation = await service.confirm_story_card(
+        conversation.conversation_id,
+        request_id=uuid4(),
+        expected_version=conversation.version,
+    )
+    conversation = await service.generate_draft(
+        conversation.conversation_id,
+        request_id=uuid4(),
+        expected_version=conversation.version,
+    )
+
+    assert agent.write_calls == 1
+    assert len(conversation.draft.content) == 120
+    assert conversation.draft.verification.status is VerificationStatus.PASSED
 
 
 @pytest.mark.asyncio
@@ -122,7 +303,127 @@ async def test_next_question_targets_the_first_missing_slot() -> None:
 
 
 @pytest.mark.asyncio
-async def test_sensitive_detail_stops_follow_up_and_requests_review() -> None:
+async def test_acknowledgement_reply_falls_back_to_question_workflow() -> None:
+    agent = ReplyingAgent("我听着。")
+    service = ConversationService(
+        InMemoryConversationRepository(), agent, separate_questions=True
+    )
+    conversation = await service.create(uuid4())
+
+    conversation = await service.submit_turn(
+        conversation.conversation_id,
+        request_id=uuid4(),
+        expected_version=conversation.version,
+        answer="去年我在社区活动时认识了几位新朋友。",
+    )
+
+    assert conversation.question is not None
+    assert conversation.question.text != "我听着。"
+    assert conversation.question.text.endswith("？")
+    assert agent.follow_up_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_complete_question_reply_is_recomposed_in_two_call_mode() -> None:
+    reply = "后来您是怎么处理这件事的？"
+    agent = ReplyingAgent(reply)
+    service = ConversationService(
+        InMemoryConversationRepository(), agent, separate_questions=True
+    )
+    conversation = await service.create(uuid4())
+
+    conversation = await service.submit_turn(
+        conversation.conversation_id,
+        request_id=uuid4(),
+        expected_version=conversation.version,
+        answer="去年我在社区活动时认识了几位新朋友。",
+    )
+
+    assert conversation.question is not None
+    assert conversation.question.text != reply
+    assert conversation.question.text.endswith("？")
+    assert agent.analyze_calls == 1
+    assert agent.follow_up_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_custom_model_can_reuse_analysis_question_in_experiment_mode() -> None:
+    reply = "后来您是怎么处理这件事的？"
+    agent = ReplyingAgent(reply)
+    service = ConversationService(
+        InMemoryConversationRepository(),
+        agent,
+        separate_questions=True,
+        reuse_analysis_question_for_custom_models=True,
+    )
+    conversation = await service.create(
+        uuid4(), user_id="u_fast_follow_up", model_config_id="mc_deepseek"
+    )
+
+    conversation = await service.submit_turn(
+        conversation.conversation_id,
+        request_id=uuid4(),
+        expected_version=conversation.version,
+        answer="去年我在社区活动时认识了几位新朋友。",
+    )
+
+    assert conversation.question is not None
+    assert conversation.question.text == reply
+    assert agent.analyze_calls == 1
+    assert agent.follow_up_calls == 0
+
+
+@pytest.mark.asyncio
+async def test_experiment_keeps_system_model_on_original_two_call_path() -> None:
+    reply = "后来您是怎么处理这件事的？"
+    agent = ReplyingAgent(reply)
+    service = ConversationService(
+        InMemoryConversationRepository(),
+        agent,
+        separate_questions=True,
+        reuse_analysis_question_for_custom_models=True,
+    )
+    conversation = await service.create(uuid4())
+
+    conversation = await service.submit_turn(
+        conversation.conversation_id,
+        request_id=uuid4(),
+        expected_version=conversation.version,
+        answer="去年我在社区活动时认识了几位新朋友。",
+    )
+
+    assert conversation.question is not None
+    assert conversation.question.text != reply
+    assert agent.analyze_calls == 1
+    assert agent.follow_up_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_ready_analysis_still_gets_a_detail_question_in_two_call_mode() -> None:
+    agent = CountingAgent()
+    service = ConversationService(
+        InMemoryConversationRepository(), agent, separate_questions=True
+    )
+    conversation = await service.create(uuid4())
+
+    conversation = await service.submit_turn(
+        conversation.conversation_id,
+        request_id=uuid4(),
+        expected_version=conversation.version,
+        answer=(
+            "去年在社区活动室，我主动报名学习舞蹈，后来认识了几位新朋友，"
+            "演出也很顺利，我觉得特别开心和自信。"
+        ),
+    )
+
+    assert conversation.question is not None
+    assert "整理故事卡" not in conversation.question.text
+    assert agent.analyze_calls == 1
+    assert agent.follow_up_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_sensitive_detail_warns_but_does_not_open_story_card() -> None:
     service = ConversationService(InMemoryConversationRepository(), MockAgentGateway())
     conversation = await service.create(uuid4())
 
@@ -133,8 +434,9 @@ async def test_sensitive_detail_stops_follow_up_and_requests_review() -> None:
         answer="我把手机号 13800138000 留给了社区工作人员。",
     )
 
-    assert conversation.ui_state is UIState.REVIEW
+    assert conversation.ui_state is UIState.QUESTION
     assert "不适合公开的信息" in conversation.message
+    assert "整理故事卡" in conversation.message
 
 
 @pytest.mark.asyncio
@@ -172,17 +474,23 @@ async def test_skip_records_refusal_and_moves_to_another_slot() -> None:
 
 
 @pytest.mark.asyncio
-async def test_repeated_skips_respect_the_follow_up_limit() -> None:
+async def test_repeated_skips_keep_chat_open_until_user_organizes() -> None:
     service = ConversationService(InMemoryConversationRepository(), MockAgentGateway())
     conversation = await service.create(uuid4())
 
-    while conversation.ui_state is UIState.QUESTION:
+    for _ in range(6):
         conversation = await service.skip_question(
             conversation.conversation_id,
             request_id=uuid4(),
             expected_version=conversation.version,
         )
 
+    assert conversation.ui_state is UIState.QUESTION
+    conversation = await service.organize(
+        conversation.conversation_id,
+        request_id=uuid4(),
+        expected_version=conversation.version,
+    )
     assert conversation.ui_state is UIState.REVIEW
     assert conversation.story_card is not None
     assert conversation.story_card.event == "（待补充具体经历）"

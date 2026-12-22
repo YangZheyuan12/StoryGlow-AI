@@ -1,6 +1,6 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query, Response, status
+from fastapi import APIRouter, Depends, Path, Query, Response, status
 
 from app.api.dependencies import (
     Credentials,
@@ -18,9 +18,11 @@ from app.schemas.account import (
     ConversationListResponse,
     DeleteAccountRequest,
     LoginRequest,
+    ProfileOverview,
     PublishedStoryOut,
     QuotaStatus,
     RegisterRequest,
+    StoryLikeResponse,
     UpdateMeRequest,
     UserOut,
 )
@@ -141,6 +143,47 @@ async def list_my_conversations(user: CurrentUser, accounts: Accounts) -> Conver
 
 
 @me_router.get(
+    "/overview",
+    response_model=ProfileOverview,
+    operation_id="getMyOverview",
+    summary="我的页面统计与最近故事",
+    responses=UNAUTHORIZED_RESPONSE,
+)
+async def get_my_overview(user: CurrentUser, accounts: Accounts) -> ProfileOverview:
+    return await accounts.overview(user)
+
+
+@me_router.post(
+    "/material-favorites/{material_id}",
+    response_model=ProfileOverview,
+    operation_id="favoriteMaterial",
+    summary="收藏素材",
+    responses=UNAUTHORIZED_RESPONSE,
+)
+async def favorite_material(
+    material_id: Annotated[str, Path(min_length=1, max_length=80, pattern=r"^[a-zA-Z0-9_-]+$")],
+    user: CurrentUser,
+    accounts: Accounts,
+) -> ProfileOverview:
+    return await accounts.set_material_favorite(user, material_id, favorite=True)
+
+
+@me_router.delete(
+    "/material-favorites/{material_id}",
+    response_model=ProfileOverview,
+    operation_id="unfavoriteMaterial",
+    summary="取消收藏素材",
+    responses=UNAUTHORIZED_RESPONSE,
+)
+async def unfavorite_material(
+    material_id: Annotated[str, Path(min_length=1, max_length=80, pattern=r"^[a-zA-Z0-9_-]+$")],
+    user: CurrentUser,
+    accounts: Accounts,
+) -> ProfileOverview:
+    return await accounts.set_material_favorite(user, material_id, favorite=False)
+
+
+@me_router.get(
     "/export",
     response_model=AccountExport,
     operation_id="exportMyData",
@@ -185,6 +228,32 @@ async def list_community_stories(
 
 
 @community_router.post(
+    "/community/stories/{story_id}/like",
+    response_model=StoryLikeResponse,
+    operation_id="likeCommunityStory",
+    summary="点赞社区故事",
+    responses=UNAUTHORIZED_RESPONSE,
+)
+async def like_community_story(
+    story_id: str, user: CurrentUser, accounts: Accounts
+) -> StoryLikeResponse:
+    return await accounts.set_story_like(user, story_id, liked=True)
+
+
+@community_router.delete(
+    "/community/stories/{story_id}/like",
+    response_model=StoryLikeResponse,
+    operation_id="unlikeCommunityStory",
+    summary="取消点赞社区故事",
+    responses=UNAUTHORIZED_RESPONSE,
+)
+async def unlike_community_story(
+    story_id: str, user: CurrentUser, accounts: Accounts
+) -> StoryLikeResponse:
+    return await accounts.set_story_like(user, story_id, liked=False)
+
+
+@community_router.post(
     "/conversations/{conversation_id}/publish",
     response_model=PublishedStoryOut,
     status_code=status.HTTP_201_CREATED,
@@ -193,7 +262,7 @@ async def list_community_stories(
     responses={
         **UNAUTHORIZED_RESPONSE,
         404: {"model": ErrorResponse, "description": "会话不存在"},
-        409: {"model": ErrorResponse, "description": "成稿未生成或未通过检查"},
+        409: {"model": ErrorResponse, "description": "成稿尚未生成"},
     },
 )
 async def publish_story(

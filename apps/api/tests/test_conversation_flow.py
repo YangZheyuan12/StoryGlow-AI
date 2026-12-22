@@ -48,7 +48,7 @@ def test_mock_flow_reaches_complete_without_database_or_dify(client: TestClient)
         "feeling": answers[3],
     }
     submitted_answers: list[str] = []
-    while conversation["ui_state"] == "question":
+    while conversation["question"] is not None:
         answer = answers_by_slot[conversation["question"]["slot"]]
         submitted_answers.append(answer)
         response = client.post(
@@ -62,6 +62,16 @@ def test_mock_flow_reaches_complete_without_database_or_dify(client: TestClient)
         assert response.status_code == 200
         conversation = response.json()
 
+    assert conversation["ui_state"] == "question"
+    assert conversation["question"] is None
+    assert "预计可整理成约" in conversation["message"]
+
+    response = client.post(
+        f"/api/v1/conversations/{conversation_id}/organize",
+        json=request_payload(conversation["version"]),
+    )
+    assert response.status_code == 200
+    conversation = response.json()
     assert conversation["ui_state"] == "review"
     assert conversation["question"] is None
     assert conversation["story_card"]["event"] == answers[0]
@@ -91,7 +101,23 @@ def test_mock_flow_reaches_complete_without_database_or_dify(client: TestClient)
     assert response.status_code == 200
     conversation = response.json()
     assert conversation["ui_state"] == "complete"
-    assert conversation["actions"] == [{"type": "restart", "label": "讲述新故事"}]
+    assert conversation["actions"] == [
+        {"type": "continue_editing", "label": "继续修改"},
+        {"type": "restart", "label": "讲述新故事"},
+    ]
+
+    response = client.post(
+        f"/api/v1/conversations/{conversation_id}/organize",
+        json={**request_payload(conversation["version"]), "intent": "continue_editing"},
+    )
+    assert response.status_code == 200
+    conversation = response.json()
+    assert conversation["ui_state"] == "question"
+    assert conversation["draft"] is None
+    assert conversation["story_card"] is not None
+    assert conversation["messages"][-2]["role"] == "draft"
+    assert conversation["messages"][-1]["role"] == "guide"
+    assert "怎样修改" in conversation["message"]
 
 
 def test_organize_early_keeps_known_facts(client: TestClient) -> None:

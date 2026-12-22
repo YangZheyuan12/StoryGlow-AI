@@ -9,6 +9,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from time import monotonic, time
 from typing import Any
+from urllib.parse import urlparse
 from uuid import uuid4
 
 import httpx
@@ -214,7 +215,7 @@ class ModelProxyService:
 
         started = monotonic()
         try:
-            provider_payload = self._provider_payload(runtime, request)
+            provider_payload = self._provider_payload(runtime, request, claims.task)
             response = await self._http_client.post(
                 self._chat_completions_url(runtime.base_url),
                 headers={"Authorization": f"Bearer {runtime.api_key}"},
@@ -327,7 +328,9 @@ class ModelProxyService:
 
     @staticmethod
     def _provider_payload(
-        runtime: RuntimeModelConfig, request: ModelProxyRequest
+        runtime: RuntimeModelConfig,
+        request: ModelProxyRequest,
+        task: WorkflowTask,
     ) -> dict[str, object]:
         payload: dict[str, object] = {
             "model": runtime.model_name,
@@ -339,7 +342,21 @@ class ModelProxyService:
             payload["max_tokens"] = request.max_tokens
         if runtime.json_mode:
             payload["response_format"] = {"type": "json_object"}
+        if ModelProxyService._is_official_deepseek(runtime.base_url):
+            if task in {
+                WorkflowTask.ANALYZE_TURN,
+                WorkflowTask.COMPOSE_QUESTION,
+                WorkflowTask.WRITE_DRAFT,
+            }:
+                payload["thinking"] = {"type": "disabled"}
+            else:
+                payload["reasoning_effort"] = "low"
         return payload
+
+    @staticmethod
+    def _is_official_deepseek(base_url: str) -> bool:
+        hostname = (urlparse(base_url).hostname or "").lower()
+        return hostname == "api.deepseek.com"
 
     @staticmethod
     def _temperature_rejected(

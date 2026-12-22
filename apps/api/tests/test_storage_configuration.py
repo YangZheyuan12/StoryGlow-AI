@@ -13,6 +13,13 @@ def test_dify_defaults_to_separate_questions_and_supports_legacy_mode(monkeypatc
     assert Settings(_env_file=None).dify_workflow_mode == "three_branch"
 
 
+def test_analysis_question_reuse_experiment_is_opt_in(monkeypatch) -> None:
+    monkeypatch.delenv("REUSE_ANALYSIS_QUESTION_FOR_CUSTOM_MODELS", raising=False)
+    assert not Settings(_env_file=None).reuse_analysis_question_for_custom_models
+    monkeypatch.setenv("REUSE_ANALYSIS_QUESTION_FOR_CUSTOM_MODELS", "true")
+    assert Settings(_env_file=None).reuse_analysis_question_for_custom_models
+
+
 def test_memory_storage_is_the_safe_default() -> None:
     settings = Settings(_env_file=None)
 

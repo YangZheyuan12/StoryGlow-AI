@@ -38,7 +38,7 @@ workflow:
       - {id: merge-end, source: result-merge, sourceHandle: source, target: end, targetHandle: target, type: custom, data: {sourceType: variable-aggregator, targetType: end}}
     nodes:
       - data:
-          desc: Inputs are JSON-encoded answers and the shared contract version.
+          desc: Inputs include recent history, the cumulative card, and labelled answers.
           selected: false
           title: Start
           type: start
@@ -46,6 +46,9 @@ workflow:
             - {label: Answers JSON, max_length: 12000, options: [], required: true, type: paragraph, variable: answers_json}
             - {label: Answer slots JSON, max_length: 2000, options: [], required: true, type: paragraph, variable: answer_slots_json}
             - {label: Profile JSON, max_length: 2000, options: [], required: true, type: paragraph, variable: profile_json}
+            - {label: Recent history JSON, max_length: 8000, options: [], required: true, type: paragraph, variable: conversation_history_json}
+            - {label: Current story card JSON, max_length: 5000, options: [], required: false, type: paragraph, variable: current_story_card_json}
+            - {label: Intent, max_length: 30, options: [], required: true, type: text-input, variable: intent}
             - {label: Schema version, max_length: 20, options: [], required: true, type: text-input, variable: schema_version}
             - {label: Model proxy token, max_length: 2048, options: [], required: false, type: paragraph, variable: model_proxy_token}
         height: 165
@@ -87,7 +90,9 @@ workflow:
           selected: false
           template: |
             {%- set system_prompt -%}
-            You are StoryGlow analyze_turn v1.0.0. Extract only facts supported by the answers.
+            You are StoryGlow analyze_turn v1.0.0. Maintain the complete story card and write the next response.
+            conversation_history_json contains only the latest two conversation rounds. Combine it with
+            current_story_card_json, when present, and preserve all still-valid facts from that card.
             answer_slots_json is parallel to answers_json and tells you which question each answer addressed.
             One answer may fill multiple slots only when it explicitly contains those facts.
             profile_json is context only and is never evidence for a story fact.
@@ -95,7 +100,18 @@ workflow:
             If no event exists, set facts.event to "（待补充具体经历）" and include event in missing_slots.
             Return one raw JSON object, without Markdown or commentary. It must contain:
             schema_version="1.0.0", ok=true, task="analyze_turn", error=null, and data with
-            facts {title,event,action,result,feeling}, missing_slots, and safety_flag.
+            facts {title,event,action,result,feeling}, missing_slots, safety_flag,
+            estimated_draft_chars, ready_to_generate, and reply. Estimate how many Chinese body-text
+            characters can be written naturally from supported facts without invention. facts.title
+            must always be a concise, non-empty string based on the supported event; never return null
+            or an empty string for title. If details are sparse, use a neutral title such as the event
+            itself, or "待整理的故事" when no supported title can yet be formed. The target
+            is 500–800. Set ready_to_generate=true only when estimated_draft_chars is at least 500
+            and the material forms one coherent, specific event with enough concrete detail.
+            When ready_to_generate=false, reply must ask exactly one short, respectful,
+            non-repeated question. When true, briefly acknowledge that the material is sufficient.
+            For intent=continue_chat,
+            always return ready_to_generate=false and ask a new question.
             safety_flag must be "safe" or "review". Use null for unknown optional facts.
             {%- endset -%}
             {%- set user_prompt -%}
@@ -103,6 +119,9 @@ workflow:
             answers_json={{ answers_json }}
             answer_slots_json={{ answer_slots_json }}
             profile_json={{ profile_json }}
+            conversation_history_json={{ conversation_history_json }}
+            current_story_card_json={{ current_story_card_json }}
+            intent={{ intent }}
             {%- endset -%}
             {"messages":[{"role":"system","content":{{ system_prompt | tojson }}},{"role":"user","content":{{ user_prompt | tojson }}}],"temperature":0.1,"max_tokens":2048}
           title: Build proxy request
@@ -111,6 +130,9 @@ workflow:
             - {variable: answers_json, value_selector: [start, answers_json]}
             - {variable: answer_slots_json, value_selector: [start, answer_slots_json]}
             - {variable: profile_json, value_selector: [start, profile_json]}
+            - {variable: conversation_history_json, value_selector: [start, conversation_history_json]}
+            - {variable: current_story_card_json, value_selector: [start, current_story_card_json]}
+            - {variable: intent, value_selector: [start, intent]}
             - {variable: schema_version, value_selector: [start, schema_version]}
         height: 120
         id: request-template
@@ -190,7 +212,9 @@ workflow:
             - id: analyze-system
               role: system
               text: |
-                You are StoryGlow analyze_turn v1.0.0. Extract only facts supported by the answers.
+                You are StoryGlow analyze_turn v1.0.0. Maintain the complete story card and write the next response.
+                conversation_history_json contains only the latest two conversation rounds. Combine it with
+                current_story_card_json, when present, and preserve all still-valid facts from that card.
                 answer_slots_json is parallel to answers_json and tells you which question each answer addressed.
                 One answer may fill multiple slots only when it explicitly contains those facts.
                 profile_json is context only and is never evidence for a story fact.
@@ -198,7 +222,18 @@ workflow:
                 If no event exists, set facts.event to "（待补充具体经历）" and include event in missing_slots.
                 Return one raw JSON object, without Markdown or commentary. It must contain:
                 schema_version="1.0.0", ok=true, task="analyze_turn", error=null, and data with
-                facts {title,event,action,result,feeling}, missing_slots, and safety_flag.
+                facts {title,event,action,result,feeling}, missing_slots, safety_flag,
+                estimated_draft_chars, ready_to_generate, and reply. Estimate how many Chinese body-text
+                characters can be written naturally from supported facts without invention. facts.title
+                must always be a concise, non-empty string based on the supported event; never return null
+                or an empty string for title. If details are sparse, use a neutral title such as the event
+                itself, or "待整理的故事" when no supported title can yet be formed. The target
+                is 500–800. Set ready_to_generate=true only when estimated_draft_chars is at least 500
+                and the material forms one coherent, specific event with enough concrete detail.
+                When ready_to_generate=false, reply must ask exactly one short, respectful,
+                non-repeated question. When true, briefly acknowledge that the material is sufficient.
+                For intent=continue_chat,
+                always return ready_to_generate=false and ask a new question.
                 safety_flag must be "safe" or "review". Use null for unknown optional facts.
             - id: analyze-user
               role: user
@@ -207,6 +242,9 @@ workflow:
                 answers_json={{#start.answers_json#}}
                 answer_slots_json={{#start.answer_slots_json#}}
                 profile_json={{#start.profile_json#}}
+                conversation_history_json={{#start.conversation_history_json#}}
+                current_story_card_json={{#start.current_story_card_json#}}
+                intent={{#start.intent#}}
           selected: false
           title: Analyze Turn (Dify fallback)
           type: llm

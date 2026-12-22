@@ -21,6 +21,9 @@ ORIGINAL_START_INPUTS = {
         "answers_json",
         "answer_slots_json",
         "profile_json",
+        "conversation_history_json",
+        "current_story_card_json",
+        "intent",
         "schema_version",
     },
     WorkflowTask.COMPOSE_QUESTION: {
@@ -57,6 +60,9 @@ SAMPLE_OUTPUTS = {
             "feeling": "很温暖",
         },
         "missing_slots": [],
+        "ready_to_generate": True,
+        "estimated_draft_chars": 620,
+        "reply": "故事卡已经整理好了，您可以打开看看，也可以继续聊。",
         "safety_flag": "safe",
     },
     WorkflowTask.COMPOSE_QUESTION: {
@@ -119,6 +125,9 @@ def test_workflow_exports_route_user_models_through_the_backend_proxy() -> None:
         assert f'task=\"{task.value}\"' in template["template"] or (
             f'\"task\":\"{task.value}\"' in template["template"]
         )
+        if task is WorkflowTask.ANALYZE_TURN:
+            assert "never return null" in template["template"]
+            assert "待整理的故事" in template["template"]
 
         request = by_type["http-request"]["data"]
         assert request["method"].lower() == "post"

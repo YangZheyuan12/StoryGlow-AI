@@ -19,6 +19,7 @@
     }
   },
   "actions": [
+    { "type": "continue_editing", "label": "继续修改" },
     { "type": "restart", "label": "讲述新故事" }
   ]
 }

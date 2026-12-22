@@ -143,6 +143,9 @@ def create_app(
                 configured_settings.agent_backend == "dify"
                 and configured_settings.dify_workflow_mode == "four_branch"
             ),
+            reuse_analysis_question_for_custom_models=(
+                configured_settings.reuse_analysis_question_for_custom_models
+            ),
         )
 
     if account_service is None:

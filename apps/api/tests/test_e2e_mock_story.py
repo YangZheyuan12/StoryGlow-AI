@@ -56,6 +56,15 @@ def test_fixed_story_runs_from_creation_through_draft_in_mock_mode() -> None:
             assert response.status_code == 200
             conversation = ConversationResponse.model_validate(response.json())
 
+        assert "预计可整理成约" in conversation.message
+
+        response = client.post(
+            f"/api/v1/conversations/{conversation.conversation_id}/organize",
+            json=_mutation(conversation.version),
+        )
+        assert response.status_code == 200
+        conversation = ConversationResponse.model_validate(response.json())
+
         response = client.post(
             f"/api/v1/conversations/{conversation.conversation_id}/story-card/confirm",
             json=_mutation(conversation.version),

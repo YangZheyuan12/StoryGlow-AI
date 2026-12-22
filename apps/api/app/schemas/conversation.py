@@ -40,6 +40,7 @@ class ActionType(StrEnum):
     GENERATE_DRAFT = "generate_draft"
     REGENERATE = "regenerate"
     FINISH = "finish"
+    CONTINUE_EDITING = "continue_editing"
     RESTART = "restart"
 
 
@@ -51,7 +52,7 @@ ALLOWED_ACTIONS: dict[UIState, frozenset[ActionType]] = {
     UIState.DRAFT: frozenset(
         {ActionType.SUBMIT, ActionType.GENERATE_DRAFT, ActionType.REGENERATE, ActionType.FINISH}
     ),
-    UIState.COMPLETE: frozenset({ActionType.RESTART}),
+    UIState.COMPLETE: frozenset({ActionType.CONTINUE_EDITING, ActionType.RESTART}),
 }
 
 
@@ -144,8 +145,8 @@ class ConversationResponse(ContractModel):
             raise ValueError(f"actions not allowed in {self.ui_state.value}: {names}")
 
         if self.ui_state is UIState.QUESTION:
-            if self.question is None:
-                raise ValueError("question state requires question")
+            if self.question is None and ActionType.SKIP in action_types:
+                raise ValueError("question state without a question cannot allow skip")
             if self.draft is not None:
                 raise ValueError("question state cannot contain draft")
         elif self.ui_state is UIState.REVIEW:
@@ -195,7 +196,9 @@ class SubmitTurnRequest(MutationRequest):
 
 
 class OrganizeConversationRequest(MutationRequest):
-    intent: Literal["organize", "continue_chat", "back_to_card"] = "organize"
+    intent: Literal["organize", "continue_chat", "back_to_card", "continue_editing"] = (
+        "organize"
+    )
 
 
 class SkipQuestionRequest(MutationRequest):

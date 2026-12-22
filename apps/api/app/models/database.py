@@ -171,6 +171,32 @@ class PublishedStoryModel(Base):
     )
 
 
+class StoryLikeModel(Base):
+    __tablename__ = "story_likes"
+
+    story_id: Mapped[str] = mapped_column(
+        ForeignKey("published_stories.id", ondelete="CASCADE"), primary_key=True
+    )
+    user_id: Mapped[str] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True, index=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
+class MaterialFavoriteModel(Base):
+    __tablename__ = "material_favorites"
+
+    user_id: Mapped[str] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    material_id: Mapped[str] = mapped_column(String(80), primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
 class GenerationUsageModel(Base):
     """One row per conversation that consumed a free draft generation."""
 

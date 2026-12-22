@@ -1,6 +1,6 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
-import { listCommunityStories, usingMock } from './api.js'
+import { listCommunityStories, setCommunityStoryLike, usingMock } from './api.js'
 
 const props = defineProps({ active: { type: Boolean, default: false } })
 const emit = defineEmits(['write', 'notify'])
@@ -22,10 +22,10 @@ function toFeed(story) {
     excerpt: content.slice(0, 60),
     more: content.length > 60 ? content.slice(60) : '',
     tags: story.mine ? [{ text: '我的故事', cls: 'badge-soft' }] : [],
-    likes: 0,
+    likes: story.likes || 0,
     comments: 0,
     followed: false,
-    liked: false,
+    liked: Boolean(story.liked),
     bookmarked: false,
     expanded: false,
     showComments: false,
@@ -111,10 +111,26 @@ function toggleFollow(story) {
   emit('notify', story.followed ? '已关注，下次可以在「我关注的」里看到' : '已取消关注')
 }
 
-function toggleLike(story) {
-  story.liked = !story.liked
+async function toggleLike(story) {
+  if (story.remote && story.banner === '我发布的故事') {
+    emit('notify', '自己的故事不用点赞，分享给朋友看看吧')
+    return
+  }
+  const previous = story.liked
+  story.liked = !previous
   story.likes += story.liked ? 1 : -1
-  emit('notify', story.liked ? '已点赞，谢谢您的鼓励' : '已取消点赞')
+  try {
+    if (story.remote) {
+      const result = await setCommunityStoryLike(story.id, story.liked)
+      story.liked = result.liked
+      story.likes = result.likes
+    }
+    emit('notify', story.liked ? '已点赞，谢谢您的鼓励' : '已取消点赞')
+  } catch (failure) {
+    story.liked = previous
+    story.likes += previous ? 1 : -1
+    emit('notify', failure.message)
+  }
 }
 
 function toggleBookmark(story) {

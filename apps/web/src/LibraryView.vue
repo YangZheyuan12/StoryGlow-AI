@@ -1,9 +1,12 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
-import { listMyConversations, usingMock } from './api.js'
+import { listMyConversations, setMaterialFavorite, usingMock } from './api.js'
 
-const props = defineProps({ active: { type: Boolean, default: false } })
-const emit = defineEmits(['use', 'notify', 'open'])
+const props = defineProps({
+  active: { type: Boolean, default: false },
+  favoriteMaterialIds: { type: Array, default: () => [] },
+})
+const emit = defineEmits(['use', 'notify', 'open', 'overview-change'])
 
 const myStories = ref([])
 const loadingStories = ref(false)
@@ -28,10 +31,19 @@ const assets = ref([
   { id: 1, type: 'photo', title: '舞蹈队第一次合影', meta: '2026-09-18 · 手机相册', tags: ['广场舞', '老朋友'], fav: false, keywords: '合影 广场舞 舞蹈队 照片' },
   { id: 2, type: 'voice', title: '孙女第一次叫我奶奶', meta: '2026-08-02 · 语音备忘录 · 0:18', tags: ['家人', '珍贵瞬间'], fav: false, keywords: '语音 孙女 第一句话 声音' },
   { id: 3, type: 'text', title: '阳台上的第一茬青菜', meta: '2026-07-25 · 随手记下', tags: ['园艺', '退休生活'], fav: false, keywords: '文字 一句 话 阳台 青菜 种菜' },
-  { id: 4, type: 'photo', title: '第一次独自旅行的车票', meta: '2026-06-11 · 扫描件', tags: ['旅行', '勇敢'], fav: true, keywords: '照片 旅行 门票 古镇' },
+  { id: 4, type: 'photo', title: '第一次独自旅行的车票', meta: '2026-06-11 · 扫描件', tags: ['旅行', '勇敢'], fav: false, keywords: '照片 旅行 门票 古镇' },
   { id: 5, type: 'text', title: '老伴的拿手红烧肉', meta: '2026-05-30 · 从旧笔记抄来', tags: ['家人', '做饭'], fav: false, keywords: '文字 菜谱 老伴 拿手菜 红烧肉' },
   { id: 6, type: 'voice', title: '老同事聚会时的笑声', meta: '2026-04-16 · 语音备忘录 · 0:42', tags: ['老朋友', '聚会'], fav: false, keywords: '语音 老同事 聚会 笑声' },
 ])
+
+watch(
+  () => props.favoriteMaterialIds,
+  ids => {
+    const favorites = new Set(ids.map(String))
+    assets.value.forEach(asset => { asset.fav = favorites.has(String(asset.id)) })
+  },
+  { immediate: true, deep: true },
+)
 
 const filter = ref('all')
 const query = ref('')
@@ -47,9 +59,19 @@ const filtered = computed(() => {
   })
 })
 
-function toggleFav(asset) {
-  asset.fav = !asset.fav
-  emit('notify', asset.fav ? '已加入我的收藏' : '已取消收藏')
+async function toggleFav(asset) {
+  const previous = asset.fav
+  asset.fav = !previous
+  try {
+    if (!usingMock) {
+      const overview = await setMaterialFavorite(String(asset.id), asset.fav)
+      emit('overview-change', overview)
+    }
+    emit('notify', asset.fav ? '已加入我的收藏' : '已取消收藏')
+  } catch (failure) {
+    asset.fav = previous
+    emit('notify', failure.message)
+  }
 }
 
 function useAsset(asset) {

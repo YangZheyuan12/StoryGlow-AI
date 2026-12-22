@@ -166,6 +166,7 @@ export async function interact(id, input) {
       return request(`${conversationPath}/skip`, 'POST', body)
     case 'back_to_card':
     case 'continue_chat':
+    case 'continue_editing':
       return request(`${conversationPath}/organize`, 'POST', { ...body, intent: input.command })
     case 'organize':
       return request(`${conversationPath}/organize`, 'POST', body)
@@ -231,9 +232,34 @@ export async function listMyConversations() {
   return accountRequest('/api/v1/me/conversations')
 }
 
+export async function fetchMyOverview() {
+  if (usingMock) {
+    return {
+      stats: { stories_written: 0, material_favorites: 0, likes_received: 0 },
+      recent_stories: [],
+      favorite_material_ids: [],
+    }
+  }
+  return accountRequest('/api/v1/me/overview')
+}
+
+export async function setMaterialFavorite(materialId, favorite) {
+  return accountRequest(
+    `/api/v1/me/material-favorites/${encodeURIComponent(materialId)}`,
+    favorite ? 'POST' : 'DELETE',
+  )
+}
+
 export async function listCommunityStories(offset = 0, limit = 20) {
   if (usingMock) return { items: [], next_offset: null }
   return accountRequest(`/api/v1/community/stories?limit=${limit}&offset=${offset}`)
+}
+
+export async function setCommunityStoryLike(storyId, liked) {
+  return accountRequest(
+    `/api/v1/community/stories/${encodeURIComponent(storyId)}/like`,
+    liked ? 'POST' : 'DELETE',
+  )
 }
 
 export async function publishStory(conversationId) {

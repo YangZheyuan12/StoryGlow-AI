@@ -82,8 +82,10 @@ workflow:
           selected: false
           template: |
             {%- set system_prompt -%}
-            You are StoryGlow write_draft v1.0.0. Use only facts in the confirmed story card.
-            Never invent people, events, dialogue, dates, results, or emotions.
+            You are StoryGlow write_draft v1.0.0. Write a warm, natural Chinese story of 500–800
+            body-text characters using only facts in the confirmed story card. Natural transitions are
+            allowed; never invent people, events, dialogue, dates, results, or emotions. If style
+            contains retry_from, correct the earlier measured length while preserving the same facts.
             Return one raw JSON object, without Markdown or commentary:
             {"schema_version":"1.0.0","ok":true,"task":"write_draft",
             "data":{"content":"..."},"error":null}
@@ -178,8 +180,10 @@ workflow:
             - id: writer-system
               role: system
               text: |
-                You are StoryGlow write_draft v1.0.0. Use only facts in the confirmed story card.
-                Never invent people, events, dialogue, dates, results, or emotions.
+                You are StoryGlow write_draft v1.0.0. Write a warm, natural Chinese story of 500–800
+                body-text characters using only facts in the confirmed story card. Natural transitions
+                are allowed; never invent people, events, dialogue, dates, results, or emotions. If style
+                contains retry_from, correct the earlier measured length while preserving the same facts.
                 Return one raw JSON object, without Markdown or commentary:
                 {"schema_version":"1.0.0","ok":true,"task":"write_draft",
                 "data":{"content":"..."},"error":null}

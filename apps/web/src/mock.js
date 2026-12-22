@@ -13,13 +13,16 @@ const actions = {
   question: [
     { type: 'submit', label: '提交' },
     { type: 'skip', label: '跳过这题' },
-    { type: 'organize', label: '整理故事' },
+    { type: 'organize', label: '整理故事卡' },
   ],
   review: [
     { type: 'edit_story_card', label: '修改故事卡' },
     { type: 'confirm_story_card', label: '确认故事卡' },
   ],
-  complete: [{ type: 'restart', label: '讲述新故事' }],
+  complete: [
+    { type: 'continue_editing', label: '继续修改' },
+    { type: 'restart', label: '讲述新故事' },
+  ],
 }
 const feelingWord = /开心|高兴|快乐|难过|害怕|害羞|紧张|感动|骄傲|成就感|不好意思|踏实|自在|兴奋|失落|着急|感激|安心|遗憾|自豪|沮丧|欣慰|满足|难忘|惊喜|轻松|有趣|舍不得|很累|既.{1,10}又/
 const sceneWord = /第一次|那天|那晚|那一刻|当时|站在|坐在|刚开始|最后一排|突然|的时候|门口|路上|跟不上|听见|看到/
@@ -30,6 +33,11 @@ function error(status, message) {
 }
 
 function availableActions(session) {
+  if (session.phase === 'question') {
+    return session.question
+      ? actions.question
+      : actions.question.filter(action => action.type !== 'skip')
+  }
   if (session.phase !== 'draft') return actions[session.phase]
   return session.draft
     ? [{ type: 'regenerate', label: '重新生成' }, { type: 'finish', label: '完成' }]
@@ -112,23 +120,26 @@ function review(session) {
 function advance(session) {
   const { card, asked } = session
   const hasScene = sceneWord.test(card.event) || Boolean(card.action)
-  if (card.event && hasScene && card.feeling) {
-    review(session)
+  const facts = [card.event, card.action, card.result, card.feeling].filter(Boolean)
+  const supportedChars = facts.join('').replace(/\s/gu, '').length
+  const estimatedChars = Math.min(800, 100 + supportedChars * 3 + facts.length * 110)
+  if (card.event && hasScene && card.feeling && facts.length >= 3 && estimatedChars >= 500) {
+    session.slot = 'event'
+    session.message = `按目前素材预计可整理成约${estimatedChars}字的故事，需要我先为您整理故事卡看看效果吗？您也可以继续补充。`
+    session.question = null
+    session.messages.push({ role: 'guide', text: session.message })
     return
   }
   const priorities = card.event
     ? [!hasScene && 'scene', !card.feeling && 'feeling', !card.result && 'result', 'action']
     : ['scene', 'action', 'result']
   const slot = priorities.find(candidate => candidate && !asked.has(candidate))
-  if (!slot) {
-    review(session)
-    return
-  }
-  session.slot = slot
-  session.asked.add(slot)
-  session.message = questions[slot]
-  session.question = { slot, text: questions[slot] }
-  session.messages.push({ role: 'guide', text: questions[slot] })
+  const nextSlot = slot || 'event'
+  session.slot = nextSlot
+  session.asked.add(nextSlot)
+  session.message = slot ? questions[nextSlot] : '还有哪个细节是您想留下的？'
+  session.question = { slot: nextSlot, text: session.message }
+  session.messages.push({ role: 'guide', text: session.message })
 }
 
 function writeDraft(card) {
@@ -178,8 +189,18 @@ export function interactMock(id, input) {
         session.messages.push({ role: 'guide', text: session.message })
         break
       }
+      case 'continue_editing':
+        if (session.phase !== 'complete' || !session.draft) throw error(409, '当前没有可以继续修改的成稿。')
+        session.messages.push({ role: 'draft', text: session.draft.content })
+        session.draft = null
+        session.phase = 'question'
+        session.slot = 'event'
+        session.question = null
+        session.message = '您想怎样修改这篇故事？可以直接告诉我需要删掉、补充或改写的内容。'
+        session.messages.push({ role: 'guide', text: session.message })
+        break
       case 'skip':
-        if (session.phase !== 'question') throw error(409, '当前没有可以跳过的问题。')
+        if (session.phase !== 'question' || !session.question) throw error(409, '当前没有可以跳过的问题。')
         session.asked.add(session.slot)
         session.messages.push({ role: 'user', text: '这题先跳过。' })
         advance(session)

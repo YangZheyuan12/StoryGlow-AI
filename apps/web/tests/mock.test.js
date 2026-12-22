@@ -23,7 +23,11 @@ test('the mock follows the public backend contract through draft generation', ()
   assert.equal(question.ui_state, 'question')
   assert.equal(typeof question.question.text, 'string')
 
-  const review = chat.answer('第一次我站在最后一排，跟不上。后来终于能跳完整支舞了，特别有成就感。')
+  const ready = chat.answer('第一次我站在最后一排，跟不上。后来终于能跳完整支舞了，特别有成就感。')
+  assert.equal(ready.ui_state, 'question')
+  assert.match(ready.message, /整理故事卡/)
+
+  const review = chat.command('organize')
   assert.equal(review.ui_state, 'review')
   assert.equal(review.draft, null)
   assert.equal(review.story_card.feeling, '特别有成就感')
@@ -42,10 +46,11 @@ test('the mock follows the public backend contract through draft generation', ()
   assert.equal(generated.draft.verification.status, 'passed')
 })
 
-test('a concrete event and feeling can go directly to review', () => {
+test('a concrete event and feeling stays in chat until the user organizes', () => {
   const response = start().answer('第一次去跳舞我站在最后一排，心里很紧张。')
-  assert.equal(response.ui_state, 'review')
+  assert.equal(response.ui_state, 'question')
   assert.equal(response.story_card.title, '第一次去跳舞我站在最后一排')
+  assert.ok(response.actions.some(action => action.type === 'organize'))
 })
 
 test('organize requires an event and then creates a canonical story card', () => {
@@ -62,11 +67,18 @@ test('finishing a generated draft reaches the complete state', () => {
   const chat = start({ hobbies: ['跳舞'] })
   assert.match(chat.current().question.text, /跳舞/)
   chat.answer('第一次参加社区舞蹈班，我很紧张。')
+  chat.command('organize')
   chat.command('confirm_story_card')
   chat.command('generate_draft')
   const completed = chat.command('finish')
   assert.equal(completed.ui_state, 'complete')
-  assert.deepEqual(completed.actions.map(action => action.type), ['restart'])
+  assert.deepEqual(completed.actions.map(action => action.type), ['continue_editing', 'restart'])
+
+  const editing = chat.command('continue_editing')
+  assert.equal(editing.ui_state, 'question')
+  assert.equal(editing.draft, null)
+  assert.ok(editing.story_card)
+  assert.match(editing.message, /怎样修改/)
 })
 
 test('profile, server messages, and skip match the integrated backend contract', () => {
@@ -83,11 +95,11 @@ test('profile, server messages, and skip match the integrated backend contract',
   ])
 })
 
-test('repeated skips stop after the backend follow-up limit', () => {
+test('repeated skips keep the conversation open until the user organizes', () => {
   const chat = start()
-  let state = chat.command('skip')
-  while (state.ui_state === 'question') state = chat.command('skip')
+  for (let index = 0; index < 6; index += 1) chat.command('skip')
+  const state = chat.current()
 
-  assert.equal(state.ui_state, 'review')
-  assert.equal(state.story_card.event, '（待补充具体经历）')
+  assert.equal(state.ui_state, 'question')
+  assert.ok(state.actions.some(action => action.type === 'organize'))
 })

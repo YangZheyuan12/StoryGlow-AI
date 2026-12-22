@@ -129,9 +129,15 @@ class MockAgentGateway:
             result=result,
             feeling=feeling,
         )
+        estimated_chars = self._estimate_draft_chars(facts)
+        ready_by_material = (
+            not facts.event.startswith("（待补充")
+            and estimated_chars >= 500
+            and sum(bool(value) for value in (facts.action, facts.result, facts.feeling)) >= 2
+        )
         reply = None
-        ready = None
-        if previous:
+        ready = ready_by_material
+        if previous and not ready_by_material:
             asked = {item["content"] for item in history if item["role"] == "assistant"}
             prompts = [
                 "刚加入舞蹈队时，有没有哪个动作让您印象特别深？"
@@ -143,10 +149,12 @@ class MockAgentGateway:
                 "现在回想起来，您最想留住什么？",
             ]
             reply = next((q for q in prompts if q not in asked), None)
-            ready = not reply
+        elif ready_by_material:
+            reply = "目前的素材已经足够整理成一篇完整故事。"
         return AnalyzeTurnData(
             facts=facts,
             ready_to_generate=ready,
+            estimated_draft_chars=estimated_chars,
             reply=reply,
             missing_slots=missing_slots,
             safety_flag="review" if self._sensitive_pattern.search(joined) else "safe",
@@ -203,7 +211,15 @@ class MockAgentGateway:
             story_card.result,
             story_card.feeling,
         )
-        content = "".join(self._as_sentence(fact) for fact in facts if fact)
+        source = "".join(self._as_sentence(fact) for fact in facts if fact)
+        # The local mock cannot expand prose intelligently, but it should still
+        # exercise the same 500–800 character product contract as a real model.
+        if not source:
+            source = "用户还没有提供可用于整理的故事素材。"
+        paragraphs: list[str] = []
+        while sum(len(part) for part in paragraphs) < 520:
+            paragraphs.append(source)
+        content = "\n\n".join(paragraphs)[:800]
         return Draft(
             content=content,
             verification=DraftVerification(status=VerificationStatus.PASSED, issues=[]),
@@ -224,6 +240,15 @@ class MockAgentGateway:
         if event.startswith("（待补充"):
             return "待完善的故事"
         return compact[:18] or "我的拾光故事"
+
+    @staticmethod
+    def _estimate_draft_chars(story_card: StoryCard) -> int:
+        facts = (story_card.event, story_card.action, story_card.result, story_card.feeling)
+        supported_chars = sum(
+            sum(not character.isspace() for character in (fact or "")) for fact in facts
+        )
+        filled_fields = sum(bool(fact and fact.strip()) for fact in facts)
+        return min(800, 100 + supported_chars * 3 + filled_fields * 110)
 
     @staticmethod
     def _as_sentence(text: str) -> str:

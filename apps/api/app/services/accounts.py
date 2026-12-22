@@ -10,7 +10,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Protocol
 from uuid import uuid4
 
-from app.schemas import ErrorCode, UserProfile, VerificationStatus
+from app.schemas import ErrorCode, UserProfile
 from app.schemas.account import (
     AccountExport,
     AuthResponse,
@@ -18,7 +18,10 @@ from app.schemas.account import (
     ConversationExport,
     ConversationListResponse,
     ConversationSummary,
+    ProfileOverview,
+    ProfileStats,
     PublishedStoryOut,
+    StoryLikeResponse,
     UserOut,
 )
 from app.services.entities import Conversation, PublishedStory, User
@@ -98,12 +101,30 @@ class AccountRepository(Protocol):
 
     async def list_stories_for_user(self, user_id: str) -> list[PublishedStory]: ...
 
+    async def get_story(self, story_id: str) -> PublishedStory | None: ...
+
+    async def set_story_like(self, story_id: str, user_id: str, liked: bool) -> bool: ...
+
+    async def liked_story_ids(self, user_id: str) -> set[str]: ...
+
+    async def story_like_counts(self, story_ids: list[str]) -> dict[str, int]: ...
+
+    async def likes_received(self, user_id: str) -> int: ...
+
+    async def material_favorite_ids(self, user_id: str) -> set[str]: ...
+
+    async def set_material_favorite(
+        self, user_id: str, material_id: str, favorite: bool
+    ) -> None: ...
+
 
 class InMemoryAccountRepository:
     def __init__(self) -> None:
         self._users: dict[str, User] = {}
         self._sessions: dict[str, tuple[str, datetime]] = {}
         self._stories: dict[str, PublishedStory] = {}  # keyed by conversation_id
+        self._story_likes: dict[str, set[str]] = {}
+        self._material_favorites: dict[str, set[str]] = {}
         self._lock = asyncio.Lock()
 
     async def create_user(self, user: User) -> bool:
@@ -138,6 +159,12 @@ class InMemoryAccountRepository:
             self._stories = {
                 key: story for key, story in self._stories.items() if story.user_id != user_id
             }
+            self._story_likes = {
+                story_id: {liker for liker in likers if liker != user_id}
+                for story_id, likers in self._story_likes.items()
+                if any(story.story_id == story_id for story in self._stories.values())
+            }
+            self._material_favorites.pop(user_id, None)
 
     async def create_session(self, user_id: str, token_hash: str, expires_at: datetime) -> None:
         async with self._lock:
@@ -166,6 +193,7 @@ class InMemoryAccountRepository:
         async with self._lock:
             story = self._stories.get(conversation_id)
             if story is not None and story.user_id == user_id:
+                self._story_likes.pop(story.story_id, None)
                 del self._stories[conversation_id]
 
     async def list_stories(self, limit: int, offset: int) -> list[PublishedStory]:
@@ -178,6 +206,55 @@ class InMemoryAccountRepository:
             mine = [story for story in self._stories.values() if story.user_id == user_id]
             mine.sort(key=lambda s: s.published_at, reverse=True)
             return [self._with_author(story) for story in mine]
+
+    async def get_story(self, story_id: str) -> PublishedStory | None:
+        async with self._lock:
+            story = next(
+                (item for item in self._stories.values() if item.story_id == story_id), None
+            )
+            return self._with_author(story) if story is not None else None
+
+    async def set_story_like(self, story_id: str, user_id: str, liked: bool) -> bool:
+        async with self._lock:
+            if not any(story.story_id == story_id for story in self._stories.values()):
+                return False
+            likers = self._story_likes.setdefault(story_id, set())
+            if liked:
+                likers.add(user_id)
+            else:
+                likers.discard(user_id)
+            return True
+
+    async def liked_story_ids(self, user_id: str) -> set[str]:
+        async with self._lock:
+            return {
+                story_id for story_id, likers in self._story_likes.items() if user_id in likers
+            }
+
+    async def story_like_counts(self, story_ids: list[str]) -> dict[str, int]:
+        async with self._lock:
+            return {story_id: len(self._story_likes.get(story_id, set())) for story_id in story_ids}
+
+    async def likes_received(self, user_id: str) -> int:
+        async with self._lock:
+            story_ids = {
+                story.story_id for story in self._stories.values() if story.user_id == user_id
+            }
+            return sum(len(self._story_likes.get(story_id, set())) for story_id in story_ids)
+
+    async def material_favorite_ids(self, user_id: str) -> set[str]:
+        async with self._lock:
+            return set(self._material_favorites.get(user_id, set()))
+
+    async def set_material_favorite(
+        self, user_id: str, material_id: str, favorite: bool
+    ) -> None:
+        async with self._lock:
+            favorites = self._material_favorites.setdefault(user_id, set())
+            if favorite:
+                favorites.add(material_id)
+            else:
+                favorites.discard(material_id)
 
     def _with_author(self, story: PublishedStory) -> PublishedStory:
         copy = deepcopy(story)
@@ -318,18 +395,53 @@ class AccountService:
         conversations = await self._conversations.list_for_user(user.user_id)
         stories = await self._accounts.list_stories_for_user(user.user_id)
         published = {story.conversation_id for story in stories}
-        return ConversationListResponse(
-            items=[
-                ConversationSummary(
-                    conversation_id=item.conversation_id,
-                    ui_state=item.ui_state,
-                    title=self._title(item),
-                    has_draft=item.draft is not None,
-                    published=item.conversation_id in published,
-                    updated_at=item.updated_at,
-                )
-                for item in conversations
-            ]
+        summaries = self._conversation_summaries(conversations, published)
+        return ConversationListResponse(items=summaries)
+
+    async def overview(self, user: User) -> ProfileOverview:
+        conversations = await self._conversations.list_for_user(user.user_id)
+        stories = await self._accounts.list_stories_for_user(user.user_id)
+        published = {story.conversation_id for story in stories}
+        summaries = self._conversation_summaries(conversations, published)
+        favorite_ids = sorted(await self._accounts.material_favorite_ids(user.user_id))
+        return ProfileOverview(
+            stats=ProfileStats(
+                stories_written=len(summaries),
+                material_favorites=len(favorite_ids),
+                likes_received=await self._accounts.likes_received(user.user_id),
+            ),
+            recent_stories=summaries[:3],
+            favorite_material_ids=favorite_ids,
+        )
+
+    @classmethod
+    def _conversation_summaries(
+        cls, conversations: list[Conversation], published: set[str]
+    ) -> list[ConversationSummary]:
+        return [
+            ConversationSummary(
+                conversation_id=item.conversation_id,
+                ui_state=item.ui_state,
+                title=cls._title(item),
+                has_draft=item.draft is not None,
+                published=item.conversation_id in published,
+                updated_at=item.updated_at,
+            )
+            for item in conversations
+            if cls._is_meaningful(item)
+        ]
+
+    @staticmethod
+    def _is_meaningful(conversation: Conversation) -> bool:
+        return bool(
+            conversation.story_card
+            or conversation.confirmed_story_card
+            or conversation.draft
+            or conversation.answers
+            or any(
+                message.role.value == "user" and message.text.strip()
+                for message in conversation.messages
+            )
         )
 
     @staticmethod
@@ -352,25 +464,20 @@ class AccountService:
                 message="没有找到这个故事会话。",
                 status_code=404,
             )
-        if conversation.draft is None or conversation.confirmed_story_card is None:
+        if conversation.draft is None:
             raise DomainError(
                 code=ErrorCode.ACTION_NOT_ALLOWED,
-                message="请先生成并确认成稿，再发布到社区。",
+                message="请先生成成稿，再发布到社区。",
                 status_code=409,
             )
-        if conversation.draft.verification.status is not VerificationStatus.PASSED:
-            raise DomainError(
-                code=ErrorCode.ACTION_NOT_ALLOWED,
-                message="成稿还有需要修改的地方，暂时不能发布。",
-                status_code=409,
-            )
+        card = conversation.confirmed_story_card or conversation.story_card
         story = await self._accounts.upsert_story(
             PublishedStory(
                 story_id=f"p_{uuid4().hex}",
                 conversation_id=conversation_id,
                 user_id=user.user_id,
                 author_name=user.display_name,
-                title=conversation.confirmed_story_card.title,
+                title=card.title if card is not None else self._title(conversation),
                 content=conversation.draft.content,
             )
         )
@@ -381,13 +488,53 @@ class AccountService:
 
     async def community(self, viewer: User, *, limit: int, offset: int) -> CommunityListResponse:
         stories = await self._accounts.list_stories(limit + 1, offset)
+        visible = stories[:limit]
+        story_ids = [story.story_id for story in visible]
+        like_counts = await self._accounts.story_like_counts(story_ids)
+        liked = await self._accounts.liked_story_ids(viewer.user_id)
         return CommunityListResponse(
-            items=[self._story_out(story, viewer_id=viewer.user_id) for story in stories[:limit]],
+            items=[
+                self._story_out(
+                    story,
+                    viewer_id=viewer.user_id,
+                    likes=like_counts.get(story.story_id, 0),
+                    liked=story.story_id in liked,
+                )
+                for story in visible
+            ],
             next_offset=offset + limit if len(stories) > limit else None,
         )
 
+    async def set_story_like(
+        self, viewer: User, story_id: str, *, liked: bool
+    ) -> StoryLikeResponse:
+        story = await self._accounts.get_story(story_id)
+        if story is None:
+            raise DomainError(
+                code=ErrorCode.ACTION_NOT_ALLOWED,
+                message="这篇故事已不存在或已撤回。",
+                status_code=404,
+            )
+        if story.user_id == viewer.user_id:
+            raise DomainError(
+                code=ErrorCode.ACTION_NOT_ALLOWED,
+                message="不能给自己的故事点赞。",
+                status_code=409,
+            )
+        await self._accounts.set_story_like(story_id, viewer.user_id, liked)
+        counts = await self._accounts.story_like_counts([story_id])
+        return StoryLikeResponse(story_id=story_id, likes=counts.get(story_id, 0), liked=liked)
+
+    async def set_material_favorite(
+        self, user: User, material_id: str, *, favorite: bool
+    ) -> ProfileOverview:
+        await self._accounts.set_material_favorite(user.user_id, material_id, favorite)
+        return await self.overview(user)
+
     @staticmethod
-    def _story_out(story: PublishedStory, *, viewer_id: str) -> PublishedStoryOut:
+    def _story_out(
+        story: PublishedStory, *, viewer_id: str, likes: int = 0, liked: bool = False
+    ) -> PublishedStoryOut:
         mine = story.user_id == viewer_id
         return PublishedStoryOut(
             story_id=story.story_id,
@@ -397,6 +544,8 @@ class AccountService:
             published_at=story.published_at,
             mine=mine,
             conversation_id=story.conversation_id if mine else None,
+            likes=likes,
+            liked=liked,
         )
 
     # export and deletion -------------------------------------------------------------

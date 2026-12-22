@@ -11,6 +11,6 @@
   "draft": null,
   "actions": [
     { "type": "submit", "label": "提交" },
-    { "type": "organize", "label": "整理故事" }
+    { "type": "organize", "label": "整理故事卡" }
   ]
 }

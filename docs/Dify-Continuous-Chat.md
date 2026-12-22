@@ -8,16 +8,16 @@
 
 | intent | 触发时机 | 要求 |
 | --- | --- | --- |
-| turn | 用户发言或跳过问题 | 自主判断是否适合成文。适合时返回 true 并提醒可以打开故事卡，不强制结束聊天。否则返回 false 和新的追问。若用户在提醒后又补充，优先围绕补充内容自然追问，避免重复提醒。 |
+| turn | 用户发言或跳过问题 | 返回 estimated_draft_chars，估算不虚构时可写出的正文字数。预计至少 500 字且事件连贯具体时返回 true；否则返回 false 和新的追问。达到条件后只停止追问并提示整理故事卡，输入框仍保留。 |
 | organize | 用户主动点「先整理」 | 仅整理已有事实，给出完整 facts，不编造缺失内容。此时前端主动打开卡片。 |
 | continue_chat | 用户在故事卡点「继续聊聊」 | 此时没有新增用户回答。结合 history 和 current_story_card 追问一个没问过、用户未拒绝的细节，即使素材充足也返回 ready_to_generate=false，reply 必须是自然的问题。原样返回 current_story_card 作为 facts，保留安全标记。 |
 
-注意：上表的 history 指 conversation_history。每轮 turn 无论是否适合成文，都要返回更新后的完整 facts。不要依据 current_story_card 是否存在、提问次数或是否填满所有类别决定结束。安全检查独立保留。
+注意：上表的 history 指 conversation_history，目前只保留最近两轮消息；更早的累计事实以 current_story_card 为准。每轮 turn 无论是否适合成文，都要返回更新后的完整 facts。不要依据 current_story_card 是否存在、提问次数或是否填满所有类别决定结束。安全检查独立保留。
 
 继续引导的结果示例
 
 ~~~json
-{"schema_version":"1.0.0","ok":true,"task":"analyze_turn","data":{"facts":{"title":"第一次参加舞蹈队","event":"退休后第一次参加社区舞蹈队。","action":null,"result":null,"feeling":null},"ready_to_generate":false,"reply":"第一次走进排练室时，您最先注意到了什么？","missing_slots":[],"safety_flag":"safe"},"error":null}
+{"schema_version":"1.0.0","ok":true,"task":"analyze_turn","data":{"facts":{"title":"第一次参加舞蹈队","event":"退休后第一次参加社区舞蹈队。","action":null,"result":null,"feeling":null},"estimated_draft_chars":180,"ready_to_generate":false,"reply":"第一次走进排练室时，您最先注意到了什么？","missing_slots":[],"safety_flag":"safe"},"error":null}
 ~~~
 
 收起、打开已有卡片、从短文返回卡片都无需调用模型。再次打开时使用最近一轮更新的 facts。只有从故事卡点击生成才能进入短文页。
@@ -40,7 +40,7 @@ payload_json 是一个 JSON 字符串，解析一次后读取以下字段。请�
 | verify_draft | conversation_history、story_card、draft、current_story_card |
 | compose_question | 旧版兼容分支，保留原输入即可。新版 analyze_turn 直接返回追问时不会调用 |
 
-answers 和 answer_slots 仅供旧流程兼容。后者是旧提问标签，补充时可能默认 event，不可当作事实分类。请以 conversation_history 为准。写作和核对以已确认的 story_card 为当前卡。
+answers 和 answer_slots 仅供旧流程兼容。首次形成故事卡前会保留已有回答；故事卡存在后只发送最近两条。后者是旧提问标签，补充时可能默认 event，不可当作事实分类。请结合 recent conversation_history 与 current_story_card。写作和核对以已确认的 story_card 为当前卡。
 
 例如补充时，payload_json 解码后可能是
 
@@ -73,16 +73,16 @@ answers 和 answer_slots 仅供旧流程兼容。后者是旧提问标签，补�
 返回 result 样例（完整外层仅封装一次）
 
 ~~~json
-{"schema_version":"1.0.0","ok":true,"task":"analyze_turn","data":{"facts":{"title":"第一次登台","event":"第一次参加演出。","action":null,"result":null,"feeling":null},"ready_to_generate":false,"reply":"上台前，您最记得哪个瞬间？","missing_slots":[],"safety_flag":"safe"},"error":null}
+{"schema_version":"1.0.0","ok":true,"task":"analyze_turn","data":{"facts":{"title":"第一次登台","event":"第一次参加演出。","action":null,"result":null,"feeling":null},"estimated_draft_chars":160,"ready_to_generate":false,"reply":"上台前，您最记得哪个瞬间？","missing_slots":[],"safety_flag":"safe"},"error":null}
 ~~~
 
 ~~~json
-{"schema_version":"1.0.0","ok":true,"task":"analyze_turn","data":{"facts":{"title":"雨天的第一次登台","event":"第一次登台是在苏州，那天下着小雨。","action":null,"result":null,"feeling":null},"ready_to_generate":true,"reply":"我把地点改成了苏州，也记下了那场小雨。您还可以继续补充。","missing_slots":[],"safety_flag":"safe"},"error":null}
+{"schema_version":"1.0.0","ok":true,"task":"analyze_turn","data":{"facts":{"title":"雨天的第一次登台","event":"第一次登台是在苏州，那天下着小雨。","action":null,"result":null,"feeling":null},"estimated_draft_chars":540,"ready_to_generate":true,"reply":"目前的素材已经足够整理成一篇完整故事。","missing_slots":[],"safety_flag":"safe"},"error":null}
 ~~~
 
-- ready_to_generate 必须是布尔值。false 时 reply 直接作下一句追问，true 时仅提醒打开卡片，等待用户点击生成。reply 1～200 字。不要把布尔值转成字符串。
+- estimated_draft_chars 必须是 0～5000 的整数；ready_to_generate 必须是布尔值。预计至少 500 字且事件连贯具体时才可为 true。false 时 reply 直接作下一句追问，true 时停止追问但仍保留输入框，等待用户点击“整理故事卡”。reply 1～200 字。
 - facts.title 1～100 字，facts.event 1～1000 字，其余 action、result、feeling 是 1～1000 字或 null。信息很少时只概括已有内容。不增加 summary、key_details 等未约定字段。
-- missing_slots 可省略或返回 []。safety_flag 必须为 safe 或 review，review 优先触发核对。结果处理节点要保留新增的 reply 和 ready_to_generate，不能只修改提示词。
+- missing_slots 可省略或返回 []。safety_flag 必须为 safe 或 review。结果处理节点要保留 estimated_draft_chars、reply 和 ready_to_generate，不能只修改提示词。
 - 如果继续使用旧输出，后端会参考 missing_slots 并可能调用 compose_question，无法保证新体验。
 
 ## 3. 写作和核对

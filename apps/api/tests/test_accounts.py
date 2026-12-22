@@ -7,6 +7,10 @@ from fastapi.testclient import TestClient
 
 from app.core.settings import Settings
 from app.main import create_app
+from app.schemas import Draft, DraftVerification, StoryCard, UIState, VerificationStatus
+from app.services.accounts import AccountService, InMemoryAccountRepository
+from app.services.entities import Conversation, InteractionRecord, User
+from app.services.repositories import InMemoryConversationRepository
 
 TEST_DATABASE_URL = os.getenv("TEST_DATABASE_URL")
 PASSWORD = "correct-horse-9"
@@ -193,6 +197,50 @@ def test_new_conversation_inherits_account_profile(client: TestClient) -> None:
     assert stored["profile"]["hobbies"] == ["钓鱼"]
 
 
+def test_profile_overview_keeps_old_story_as_draft_when_starting_new_one(
+    client: TestClient,
+) -> None:
+    session = register(client)
+    first = new_conversation(client, session)
+
+    empty = client.get("/api/v1/me/overview", headers=auth(session)).json()
+    assert empty["stats"]["stories_written"] == 0
+
+    response = client.post(
+        f"/api/v1/conversations/{first['conversation_id']}/turns",
+        json={**mutation(first["version"]), "answer": "我第一次参加社区舞蹈队，很紧张。"},
+        headers=auth(session),
+    )
+    assert response.status_code == 200
+    new_conversation(client, session)
+
+    overview = client.get("/api/v1/me/overview", headers=auth(session)).json()
+    assert overview["stats"]["stories_written"] == 1
+    assert len(overview["recent_stories"]) == 1
+    saved = overview["recent_stories"][0]
+    assert saved["conversation_id"] == first["conversation_id"]
+    assert saved["published"] is False
+    assert saved["ui_state"] != "complete"
+
+
+def test_material_favorites_are_persisted_in_profile_overview(client: TestClient) -> None:
+    session = register(client)
+
+    added = client.post("/api/v1/me/material-favorites/4", headers=auth(session))
+    assert added.status_code == 200
+    assert added.json()["stats"]["material_favorites"] == 1
+    assert added.json()["favorite_material_ids"] == ["4"]
+
+    # Repeating the same action is idempotent.
+    repeated = client.post("/api/v1/me/material-favorites/4", headers=auth(session))
+    assert repeated.json()["stats"]["material_favorites"] == 1
+
+    removed = client.delete("/api/v1/me/material-favorites/4", headers=auth(session))
+    assert removed.status_code == 200
+    assert removed.json()["stats"]["material_favorites"] == 0
+    assert removed.json()["favorite_material_ids"] == []
+
+
 def test_publish_to_community_and_unpublish(client: TestClient) -> None:
     author, reader = register(client, display_name="作者甲"), register(client)
     cid = story_to_draft(client, author)
@@ -231,12 +279,95 @@ def test_publish_to_community_and_unpublish(client: TestClient) -> None:
     assert all(s["story_id"] != story["story_id"] for s in gone)
 
 
+def test_story_likes_are_persisted_and_counted_for_the_author(client: TestClient) -> None:
+    author, reader = register(client), register(client)
+    cid = story_to_draft(client, author)
+    story = client.post(
+        f"/api/v1/conversations/{cid}/publish", headers=auth(author)
+    ).json()
+    story_id = story["story_id"]
+
+    own = client.post(f"/api/v1/community/stories/{story_id}/like", headers=auth(author))
+    assert own.status_code == 409
+
+    liked = client.post(f"/api/v1/community/stories/{story_id}/like", headers=auth(reader))
+    assert liked.status_code == 200
+    assert liked.json()["liked"] is True
+    assert liked.json()["likes"] == 1
+
+    repeated = client.post(f"/api/v1/community/stories/{story_id}/like", headers=auth(reader))
+    assert repeated.json()["likes"] == 1
+    feed_story = next(
+        item
+        for item in client.get("/api/v1/community/stories", headers=auth(reader)).json()["items"]
+        if item["story_id"] == story_id
+    )
+    assert feed_story["liked"] is True
+    assert feed_story["likes"] == 1
+    assert client.get("/api/v1/me/overview", headers=auth(author)).json()["stats"][
+        "likes_received"
+    ] == 1
+
+    unliked = client.delete(
+        f"/api/v1/community/stories/{story_id}/like", headers=auth(reader)
+    )
+    assert unliked.json()["liked"] is False
+    assert unliked.json()["likes"] == 0
+
+
 def test_cannot_publish_before_a_draft_exists(client: TestClient) -> None:
     session = register(client)
     cid = new_conversation(client, session)["conversation_id"]
     response = client.post(f"/api/v1/conversations/{cid}/publish", headers=auth(session))
     assert response.status_code == 409
     assert response.json()["error"]["code"] == "ACTION_NOT_ALLOWED"
+
+
+@pytest.mark.asyncio
+async def test_publish_allows_draft_with_revision_issues() -> None:
+    conversations = InMemoryConversationRepository()
+    accounts = InMemoryAccountRepository()
+    service = AccountService(accounts, conversations)
+    user = User(
+        user_id="u_revision",
+        username="revision",
+        password_hash="unused",
+        display_name="作者",
+    )
+    card = StoryCard(title="短故事", event="一件值得记录的小事。")
+    conversation = Conversation(
+        conversation_id="c_revision",
+        creation_request_id="r_revision",
+        version=1,
+        ui_state=UIState.COMPLETE,
+        message="故事已经完成。",
+        current_question=None,
+        story_card=card,
+        confirmed_story_card=card,
+        draft=Draft(
+            content="这是一篇很短、但用户决定发布的成稿。",
+            verification=DraftVerification(
+                status=VerificationStatus.NEEDS_REVISION,
+                issues=["当前正文较短。"],
+            ),
+        ),
+        user_id=user.user_id,
+    )
+    await conversations.add(
+        conversation,
+        InteractionRecord(
+            conversation_id=conversation.conversation_id,
+            sequence=1,
+            request_id=conversation.creation_request_id,
+            action="create",
+            response={},
+        ),
+    )
+
+    published = await service.publish(user, conversation.conversation_id)
+
+    assert published.content == conversation.draft.content
+    assert published.title == card.title
 
 
 def test_export_then_delete_account_removes_everything(client: TestClient) -> None:

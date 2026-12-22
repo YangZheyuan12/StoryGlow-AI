@@ -2,11 +2,17 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.models import PublishedStoryModel, SessionModel, UserModel
+from app.models import (
+    MaterialFavoriteModel,
+    PublishedStoryModel,
+    SessionModel,
+    StoryLikeModel,
+    UserModel,
+)
 from app.schemas import UserProfile
 from app.services.entities import PublishedStory, User
 
@@ -124,6 +130,89 @@ class PostgresAccountRepository:
 
     async def list_stories_for_user(self, user_id: str) -> list[PublishedStory]:
         return await self._query(PublishedStoryModel.user_id == user_id)
+
+    async def get_story(self, story_id: str) -> PublishedStory | None:
+        stories = await self._query(PublishedStoryModel.id == story_id, limit=1)
+        return stories[0] if stories else None
+
+    async def set_story_like(self, story_id: str, user_id: str, liked: bool) -> bool:
+        async with self._session_factory() as session, session.begin():
+            exists = await session.scalar(
+                select(PublishedStoryModel.id).where(PublishedStoryModel.id == story_id)
+            )
+            if exists is None:
+                return False
+            if liked:
+                await session.execute(
+                    insert(StoryLikeModel)
+                    .values(story_id=story_id, user_id=user_id)
+                    .on_conflict_do_nothing(index_elements=["story_id", "user_id"])
+                )
+            else:
+                await session.execute(
+                    delete(StoryLikeModel).where(
+                        StoryLikeModel.story_id == story_id,
+                        StoryLikeModel.user_id == user_id,
+                    )
+                )
+            return True
+
+    async def liked_story_ids(self, user_id: str) -> set[str]:
+        async with self._session_factory() as session:
+            result = await session.scalars(
+                select(StoryLikeModel.story_id).where(StoryLikeModel.user_id == user_id)
+            )
+            return set(result.all())
+
+    async def story_like_counts(self, story_ids: list[str]) -> dict[str, int]:
+        if not story_ids:
+            return {}
+        statement = (
+            select(StoryLikeModel.story_id, func.count())
+            .where(StoryLikeModel.story_id.in_(story_ids))
+            .group_by(StoryLikeModel.story_id)
+        )
+        async with self._session_factory() as session:
+            rows = (await session.execute(statement)).all()
+        counts = {story_id: count for story_id, count in rows}
+        return {story_id: counts.get(story_id, 0) for story_id in story_ids}
+
+    async def likes_received(self, user_id: str) -> int:
+        statement = (
+            select(func.count())
+            .select_from(StoryLikeModel)
+            .join(PublishedStoryModel, PublishedStoryModel.id == StoryLikeModel.story_id)
+            .where(PublishedStoryModel.user_id == user_id)
+        )
+        async with self._session_factory() as session:
+            return int(await session.scalar(statement) or 0)
+
+    async def material_favorite_ids(self, user_id: str) -> set[str]:
+        async with self._session_factory() as session:
+            result = await session.scalars(
+                select(MaterialFavoriteModel.material_id).where(
+                    MaterialFavoriteModel.user_id == user_id
+                )
+            )
+            return set(result.all())
+
+    async def set_material_favorite(
+        self, user_id: str, material_id: str, favorite: bool
+    ) -> None:
+        async with self._session_factory() as session, session.begin():
+            if favorite:
+                await session.execute(
+                    insert(MaterialFavoriteModel)
+                    .values(user_id=user_id, material_id=material_id)
+                    .on_conflict_do_nothing(index_elements=["user_id", "material_id"])
+                )
+            else:
+                await session.execute(
+                    delete(MaterialFavoriteModel).where(
+                        MaterialFavoriteModel.user_id == user_id,
+                        MaterialFavoriteModel.material_id == material_id,
+                    )
+                )
 
     async def _query(
         self,

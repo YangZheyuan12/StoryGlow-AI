@@ -34,14 +34,28 @@
         "properties": {
           "data": {
             "type": "object",
-            "required": ["facts", "missing_slots", "safety_flag"],
+            "required": [
+              "facts",
+              "missing_slots",
+              "safety_flag",
+              "ready_to_generate",
+              "estimated_draft_chars",
+              "reply"
+            ],
             "properties": {
               "facts": { "$ref": "#/$defs/story_card" },
               "missing_slots": {
                 "type": "array",
                 "items": { "enum": ["event", "scene", "action", "result", "feeling"] }
               },
-              "safety_flag": { "enum": ["safe", "review"] }
+              "safety_flag": { "enum": ["safe", "review"] },
+              "ready_to_generate": { "type": "boolean" },
+              "estimated_draft_chars": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 5000
+              },
+              "reply": { "type": "string", "minLength": 1, "maxLength": 200 }
             },
             "additionalProperties": false
           }

@@ -46,6 +46,7 @@ class AnalyzeTurnData(AgentContractModel):
     facts: StoryCard
     missing_slots: list[QuestionSlot] = Field(default_factory=list)
     ready_to_generate: bool | None = None
+    estimated_draft_chars: int | None = Field(default=None, ge=0, le=5000)
     reply: str | None = Field(default=None, min_length=1, max_length=200)
     safety_flag: Literal["safe", "review"]
 

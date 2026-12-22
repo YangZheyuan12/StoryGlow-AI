@@ -46,6 +46,7 @@
           "generate_draft",
           "regenerate",
           "finish",
+          "continue_editing",
           "restart"
         ],
         "title": "ActionType",
@@ -1284,7 +1285,8 @@
             "enum": [
               "organize",
               "continue_chat",
-              "back_to_card"
+              "back_to_card",
+              "continue_editing"
             ],
             "title": "Intent",
             "type": "string"
@@ -1300,6 +1302,56 @@
           "expected_version"
         ],
         "title": "OrganizeConversationRequest",
+        "type": "object"
+      },
+      "ProfileOverview": {
+        "additionalProperties": false,
+        "properties": {
+          "favorite_material_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Favorite Material Ids",
+            "type": "array"
+          },
+          "recent_stories": {
+            "items": {
+              "$ref": "#/components/schemas/ConversationSummary"
+            },
+            "title": "Recent Stories",
+            "type": "array"
+          },
+          "stats": {
+            "$ref": "#/components/schemas/ProfileStats"
+          }
+        },
+        "required": [
+          "stats",
+          "recent_stories"
+        ],
+        "title": "ProfileOverview",
+        "type": "object"
+      },
+      "ProfileStats": {
+        "additionalProperties": false,
+        "properties": {
+          "likes_received": {
+            "default": 0,
+            "title": "Likes Received",
+            "type": "integer"
+          },
+          "material_favorites": {
+            "default": 0,
+            "title": "Material Favorites",
+            "type": "integer"
+          },
+          "stories_written": {
+            "default": 0,
+            "title": "Stories Written",
+            "type": "integer"
+          }
+        },
+        "title": "ProfileStats",
         "type": "object"
       },
       "PublishedStoryOut": {
@@ -1323,6 +1375,16 @@
               }
             ],
             "title": "Conversation Id"
+          },
+          "liked": {
+            "default": false,
+            "title": "Liked",
+            "type": "boolean"
+          },
+          "likes": {
+            "default": 0,
+            "title": "Likes",
+            "type": "integer"
           },
           "mine": {
             "default": false,
@@ -1583,6 +1645,30 @@
           "event"
         ],
         "title": "StoryCard",
+        "type": "object"
+      },
+      "StoryLikeResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "liked": {
+            "title": "Liked",
+            "type": "boolean"
+          },
+          "likes": {
+            "title": "Likes",
+            "type": "integer"
+          },
+          "story_id": {
+            "title": "Story Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "story_id",
+          "likes",
+          "liked"
+        ],
+        "title": "StoryLikeResponse",
         "type": "object"
       },
       "SubmitTurnRequest": {
@@ -2229,6 +2315,118 @@
           }
         ],
         "summary": "社区故事列表",
+        "tags": [
+          "community"
+        ]
+      }
+    },
+    "/api/v1/community/stories/{story_id}/like": {
+      "delete": {
+        "operationId": "unlikeCommunityStory",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "story_id",
+            "required": true,
+            "schema": {
+              "title": "Story Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StoryLikeResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "未登录或登录已过期"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "取消点赞社区故事",
+        "tags": [
+          "community"
+        ]
+      },
+      "post": {
+        "operationId": "likeCommunityStory",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "story_id",
+            "required": true,
+            "schema": {
+              "title": "Story Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StoryLikeResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "未登录或登录已过期"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "点赞社区故事",
         "tags": [
           "community"
         ]
@@ -2962,7 +3160,7 @@
                 }
               }
             },
-            "description": "成稿未生成或未通过检查"
+            "description": "成稿尚未生成"
           },
           "422": {
             "content": {
@@ -3791,6 +3989,124 @@
         ]
       }
     },
+    "/api/v1/me/material-favorites/{material_id}": {
+      "delete": {
+        "operationId": "unfavoriteMaterial",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "material_id",
+            "required": true,
+            "schema": {
+              "maxLength": 80,
+              "minLength": 1,
+              "pattern": "^[a-zA-Z0-9_-]+$",
+              "title": "Material Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProfileOverview"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "未登录或登录已过期"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "取消收藏素材",
+        "tags": [
+          "me"
+        ]
+      },
+      "post": {
+        "operationId": "favoriteMaterial",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "material_id",
+            "required": true,
+            "schema": {
+              "maxLength": 80,
+              "minLength": 1,
+              "pattern": "^[a-zA-Z0-9_-]+$",
+              "title": "Material Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProfileOverview"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "未登录或登录已过期"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "收藏素材",
+        "tags": [
+          "me"
+        ]
+      }
+    },
     "/api/v1/me/model-usage": {
       "get": {
         "operationId": "getMyModelUsage",
@@ -4406,6 +4722,42 @@
         "summary": "测试模型连接",
         "tags": [
           "models"
+        ]
+      }
+    },
+    "/api/v1/me/overview": {
+      "get": {
+        "operationId": "getMyOverview",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProfileOverview"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "未登录或登录已过期"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "我的页面统计与最近故事",
+        "tags": [
+          "me"
         ]
       }
     },

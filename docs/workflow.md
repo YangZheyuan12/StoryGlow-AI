@@ -8,7 +8,7 @@ returned `actions`; it must not infer a state transition from a Dify response.
 | `question` | Tell and complete the story | `submit`, `skip`, `organize` |
 | `review` | Review or edit the story card | `edit_story_card`, `confirm_story_card` |
 | `draft` | Generate or review the draft | `generate_draft`, `regenerate`, `finish` |
-| `complete` | The story is complete | `restart` |
+| `complete` | The story is complete | `continue_editing`, `restart` |
 
 ## State transitions
 
