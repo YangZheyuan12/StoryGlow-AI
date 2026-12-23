@@ -11,9 +11,14 @@ from fastapi.testclient import TestClient
 from app.agent.contracts import WorkflowTask
 from app.core.settings import Settings
 from app.main import create_app
+from app.schemas import ModelProxyRequest
 from app.services.entities import User
 from app.services.errors import DomainError
-from app.services.model_configs import InMemoryModelConfigRepository, ModelConfigService
+from app.services.model_configs import (
+    InMemoryModelConfigRepository,
+    ModelConfigService,
+    RuntimeModelConfig,
+)
 from app.services.model_proxy import ModelProxyService, ModelRunTokenCodec
 from app.services.model_runs import InMemoryModelRunRepository
 
@@ -144,6 +149,54 @@ def proxy_request(content: str = "write") -> dict[str, object]:
         "temperature": 0.2,
         "max_tokens": 500,
     }
+
+
+@pytest.mark.parametrize(
+    ("task", "expected"),
+    (
+        (WorkflowTask.ANALYZE_TURN, {"thinking": {"type": "disabled"}}),
+        (WorkflowTask.COMPOSE_QUESTION, {"thinking": {"type": "disabled"}}),
+        (WorkflowTask.WRITE_DRAFT, {"thinking": {"type": "disabled"}}),
+        (WorkflowTask.VERIFY_DRAFT, {"reasoning_effort": "low"}),
+    ),
+)
+def test_official_deepseek_uses_task_appropriate_thinking_mode(
+    task: WorkflowTask, expected: dict[str, object]
+) -> None:
+    runtime = RuntimeModelConfig(
+        model_config_id="mc_deepseek",
+        base_url="https://api.deepseek.com",
+        api_key="secret",
+        model_name="deepseek-flash",
+        json_mode=True,
+        timeout_seconds=60,
+    )
+    request = ModelProxyRequest.model_validate(proxy_request())
+
+    payload = ModelProxyService._provider_payload(runtime, request, task)
+
+    assert {key: payload[key] for key in expected} == expected
+    unexpected = {"thinking", "reasoning_effort"} - expected.keys()
+    assert unexpected.isdisjoint(payload)
+
+
+def test_non_deepseek_provider_does_not_receive_thinking_extensions() -> None:
+    runtime = RuntimeModelConfig(
+        model_config_id="mc_other",
+        base_url="https://provider.test/v1",
+        api_key="secret",
+        model_name="story-model",
+        json_mode=True,
+        timeout_seconds=60,
+    )
+    request = ModelProxyRequest.model_validate(proxy_request())
+
+    payload = ModelProxyService._provider_payload(
+        runtime, request, WorkflowTask.WRITE_DRAFT
+    )
+
+    assert "thinking" not in payload
+    assert "reasoning_effort" not in payload
 
 
 def test_proxy_calls_selected_model_and_records_normalized_usage(proxy_api) -> None:

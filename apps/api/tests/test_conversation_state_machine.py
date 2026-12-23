@@ -220,7 +220,7 @@ class InterviewAgent(MockAgentGateway):
         return AnalyzeTurnData(
             facts={"title": "学骑车", "event": answers[-1]},
             ready_to_generate=False,
-            missing_slots=[] if len(answers) == 1 else ["scene"],
+            missing_slots=[] if len(answers) <= 3 else ["scene"],
             reply="六十二岁学会骑自行车，这件事我记下了。",
             safety_flag="review" if "隐私" in answers[-1] else "safe",
         )
@@ -289,5 +289,5 @@ async def test_pause_or_quoted_request_does_not_close(answer):
         state.conversation_id, request_id=uuid4(), expected_version=state.version, answer=answer,
     )
     assert state.ui_state == UIState.QUESTION
-    if answer == "让我想想":
-        assert agent.prompts == 0
+    assert agent.prompts == 1
+    assert state.question.text == "当时发生了什么？"

@@ -121,12 +121,17 @@ def create_app(
                 max_retries=configured_settings.dify_max_retries,
                 retry_backoff_seconds=configured_settings.dify_retry_backoff_seconds,
             )
+            async def proxy_succeeded(token: str) -> bool:
+                run = await model_run_repository.get(token_codec.decode(token).model_run_id)
+                return run is not None and run.status == "succeeded"
+
             dify_gateway = DifyAgentGateway(
                 client,
                 PostgresWorkflowRunRecorder(session_factory)
                 if session_factory is not None
                 else InMemoryWorkflowRunRecorder(),
                 workflow_version=configured_settings.dify_workflow_version,
+                proxy_succeeded=proxy_succeeded,
                 model_run_token_issuer=(
                     token_codec if configured_settings.model_proxy_enabled else None
                 ),
@@ -150,12 +155,22 @@ def create_app(
             account_repository or InMemoryAccountRepository(),
             conversation_repository or conversation_service.repository,
             invite_code=configured_settings.registration_invite_code,
+            memory_runs=(
+                model_run_repository
+                if isinstance(model_run_repository, InMemoryModelRunRepository) else None
+            ),
         )
 
     if model_config_service is None:
         model_config_service = ModelConfigService(
             model_config_repository or InMemoryModelConfigRepository(),
             encryption_key=configured_settings.model_config_encryption_key,
+            allowed_urls=(
+                frozenset(url.strip().rstrip("/") for url in configured_settings.model_provider_urls.split(",")
+                          if url.strip().startswith("https://"))
+                if configured_settings.agent_backend == "dify" or configured_settings.app_env == "production"
+                else None
+            ),
         )
 
     if model_proxy_service is None:

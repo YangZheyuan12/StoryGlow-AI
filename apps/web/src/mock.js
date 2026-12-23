@@ -72,6 +72,10 @@ export function createMockConversation(profile) {
   return snapshot(session)
 }
 
+export function deleteMockConversation(id) {
+  sessions.delete(id)
+}
+
 export function listMockConversations() {
   return [...sessions.values()].reverse()
     .filter(session => session.messages.some(entry => entry.role === 'user'))

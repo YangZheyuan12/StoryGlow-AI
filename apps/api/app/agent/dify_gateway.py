@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Awaitable, Callable
 from time import monotonic
 from typing import Protocol, TypeVar
 from uuid import uuid4
@@ -34,6 +35,7 @@ class ModelRunTokenIssuer(Protocol):
         workflow_run_id: str,
         task: WorkflowTask,
         model_config_id: str,
+        stage: str = "",
     ) -> str: ...
 
 
@@ -45,7 +47,9 @@ class DifyAgentGateway:
         *,
         workflow_version: str = AGENT_WORKFLOW_VERSION,
         model_run_token_issuer: ModelRunTokenIssuer | None = None,
+        proxy_succeeded: Callable[[str], Awaitable[bool]] | None = None,
     ) -> None:
+        self._proxy_succeeded = proxy_succeeded
         self._usage = UsageLog()
         self._client = client
         self._recorder = recorder
@@ -192,6 +196,8 @@ class DifyAgentGateway:
         run_id = f"wr_{uuid4().hex}"
         model_user_id = inputs.pop("__model_user_id", None)
         model_config_id = inputs.pop("__model_config_id", None)
+        if model_config_id and self._model_run_token_issuer is None:
+            raise DifyOutputError("proxy_disabled", "Custom model proxy is disabled")
         if (
             self._model_run_token_issuer is not None
             and isinstance(model_user_id, str)
@@ -204,6 +210,13 @@ class DifyAgentGateway:
                 task=task,
                 model_config_id=model_config_id,
             )
+            if task == WorkflowTask.WRITE_DRAFT and self._client.is_unified(task):
+                for stage in ("firstreview", "revisionwriter", "secondreview"):
+                    inputs[f"model_proxy_token_{stage}"] = self._model_run_token_issuer.issue(
+                        user_id=model_user_id, conversation_id=conversation_id,
+                        workflow_run_id=run_id, task=task, model_config_id=model_config_id,
+                        stage=stage,
+                    )
         await self._recorder.start(
             run_id=run_id,
             conversation_id=conversation_id,
@@ -222,6 +235,10 @@ class DifyAgentGateway:
                 user=conversation_id,
                 usage=usage,
             )
+            token = inputs.get("model_proxy_token")
+            if isinstance(token, str) and self._proxy_succeeded:
+                if not await self._proxy_succeeded(token):
+                    raise DifyOutputError("proxy_unused", "Workflow did not use selected model")
             envelope = AgentOutputEnvelope.model_validate(raw_output)
             if envelope.task is not task:
                 raise DifyOutputError("task_mismatch", "Dify returned the wrong task output")

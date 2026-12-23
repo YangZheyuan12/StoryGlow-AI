@@ -2391,6 +2391,57 @@
       }
     },
     "/api/v1/conversations/{conversation_id}": {
+      "delete": {
+        "operationId": "deleteMyConversation",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "conversation_id",
+            "required": true,
+            "schema": {
+              "title": "Conversation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "未登录或登录已过期"
+          },
+          "404": {
+            "description": "没有找到这篇故事"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "删除本人故事、聊天记录和社区发布",
+        "tags": [
+          "community"
+        ]
+      },
       "get": {
         "operationId": "getConversation",
         "parameters": [

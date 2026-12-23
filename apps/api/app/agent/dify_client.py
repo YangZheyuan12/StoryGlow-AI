@@ -36,6 +36,9 @@ class DifyClient:
             timeout=httpx.Timeout(timeout_seconds),
         )
 
+    def is_unified(self, task: WorkflowTask) -> bool:
+        return task in self._unified_tasks
+
     async def run(
         self,
         *,
@@ -98,9 +101,11 @@ class DifyClient:
     @staticmethod
     def _unified_inputs(task: WorkflowTask, inputs: dict[str, object]) -> dict[str, str]:
         # The gateway serializes individual fields for the legacy per-task apps.
+        # Credentials must never become part of the prompt or story history.
+        tokens = {k: v for k, v in inputs.items() if k.startswith("model_proxy_token")}
         payload = {}
         for name, value in inputs.items():
-            if name == "schema_version":
+            if name == "schema_version" or name in tokens:
                 continue
             if name.endswith("_json") and isinstance(value, str):
                 payload[name.removesuffix("_json")] = json.loads(value)
@@ -113,6 +118,7 @@ class DifyClient:
             "task": task.value,
             "schema_version": str(inputs["schema_version"]),
             "payload_json": encoded,
+            **tokens,
         }
 
     async def aclose(self) -> None:

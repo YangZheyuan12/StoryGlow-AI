@@ -487,25 +487,9 @@ class ConversationService:
             )
             return
 
-        # V2.3 emits an explicit empty list for listening / pausing. Older
-        # workflows may omit missing_slots entirely and still need a question.
-        listen = (
-            self._separate_questions and not resume
-            and analysis.ready_to_generate is False
-            and "missing_slots" in analysis.model_fields_set
-            and not analysis.missing_slots
-            and bool(analysis.reply)
-        )
-        # Some workflows acknowledge the opening topic without asking anything.
-        # Only recover a plain acknowledgement, never a pause or referral.
-        if (
-            listen and turns == 1 and not conversation.skipped_slots
-            and analysis.reply and analysis.reply.rstrip("。！. ").endswith(("我记下了", "我记住了"))
-            and not any(mark in analysis.reply for mark in ("？", "?"))
-            and not re.search(r"想想|别问|不想|先停|等一下|慢慢|记不清", conversation.answers[-1])
-        ):
-            listen = False
-        if (listen or not self._separate_questions) and analysis.reply:
+        # In four-branch mode only compose_question supplies the question,
+        # even when analysis returns an acknowledgement and no missing slots.
+        if not self._separate_questions and analysis.reply:
             question = Question(
                 slot=next(iter(missing_slots), QuestionSlot.EVENT), text=analysis.reply
             )
@@ -531,15 +515,14 @@ class ConversationService:
         else:
             question = Question(slot=QuestionSlot.EVENT, text="还有哪个细节是您想留下的？")
         hint = ORGANIZE_HINTS.get(turns)
-        if hint and not resume and not listen and "整理故事" not in question.text:
+        if hint and not resume and "整理故事" not in question.text:
             text = f"{question.text}\n{hint}"
             if len(text) <= 200:
                 question = Question(slot=question.slot, text=text)
         conversation.ui_state = UIState.QUESTION
         if conversation.story_card:
             conversation.story_card = analysis.facts.model_copy(deep=True)
-        if not listen:
-            conversation.follow_up_count += 1
+        conversation.follow_up_count += 1
         conversation.current_question = question
         conversation.message = question.text
         conversation.messages.append(
@@ -650,6 +633,12 @@ class ConversationService:
         try:
             return await operation
         except AgentGatewayError as exc:
+            if exc.code in ("proxy_disabled", "proxy_unused"):
+                raise DomainError(
+                    code=ErrorCode.MODEL_CONFIG_UNAVAILABLE,
+                    message="自选模型未接通，请切换至系统模型，或检查服务器和 Dify 的代理配置。",
+                    status_code=503, retryable=False, details={"reason": exc.code},
+                ) from exc
             if exc.code == "payload_too_long":
                 raise DomainError(
                     code=ErrorCode.DIFY_UNAVAILABLE,

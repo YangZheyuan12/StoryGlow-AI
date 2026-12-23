@@ -399,11 +399,11 @@ async def test_continuous_unified_chat_and_revision(caplog, separate) -> None:
                     "ready_to_generate": False, "reply": "当时谁陪着您？", "safety_flag": "safe",
                 }))
             assert history[-1]["role"] == "user"
-            if history[-1]["content"] == "让我想想":
+            if history[-1]["content"] == "故乡":
                 return dify_response(envelope(task, {
                     "facts": {"title": "故乡", "event": "故乡"},
                     "missing_slots": [], "ready_to_generate": False,
-                    "reply": "好，您慢慢想。", "safety_flag": "safe",
+                    "reply": "我记下了。", "safety_flag": "safe",
                 }))
             ready = len(payload["answers"]) >= 5
             data = {
@@ -438,9 +438,10 @@ async def test_continuous_unified_chat_and_revision(caplog, separate) -> None:
             state = await method(state.conversation_id, request_id=uuid4(), expected_version=state.version, **kwargs)
 
         if separate:
-            await change(service.submit_turn, answer="让我想想")
-            assert state.question.text == "好，您慢慢想。"
-            assert len(calls) == 1
+            await change(service.submit_turn, answer="故乡")
+            assert state.question.text == "Where?"
+            assert [task for task, _ in calls] == [WorkflowTask.ANALYZE_TURN, WorkflowTask.COMPOSE_QUESTION]
+            assert calls[-1][1]["missing_slots"] == []
         for i in range(3 if separate else 4):
             await change(service.submit_turn, answer=f"片段{i}")
             assert state.ui_state == "question"
@@ -466,7 +467,7 @@ async def test_continuous_unified_chat_and_revision(caplog, separate) -> None:
         await change(service.complete)
         logs = "\n".join(caplog.messages)
         assert logs.count("stage=draft") == 2
-        count = 15 if separate else 12
+        count = 16 if separate else 12
         assert f"stage=saved calls={count} attempts={count} failures=0" in logs
         assert f"reported_tokens=0 unknown_attempts={count}" in logs
         assert "intent=continue_chat" in logs and "verification=passed" in logs
@@ -513,3 +514,56 @@ async def test_usage_after_retry_and_invalid_output(caplog):
     assert "ready_to_generate=true" in logs
     assert "story=a stage=saved calls=1 attempts=2 failures=0 reported_tokens=123 unknown_attempts=1" in logs
     assert "story=b stage=saved calls=1 attempts=1 failures=1 reported_tokens=123 unknown_attempts=0" in logs
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("routing", ["disabled", "unused", "enabled"])
+async def test_unified_model_routing(routing):
+    codec = ModelRunTokenCodec("gateway-signing-key-with-more-than-32-bytes")
+    seen = []
+
+    async def handler(request):
+        inputs = json.loads(request.content)["inputs"]
+        assert "model_proxy_token" not in inputs["payload_json"]
+        assert "__model_" not in inputs["payload_json"]
+        task = WorkflowTask(inputs["task"])
+        tokens = [codec.decode(v) for k, v in inputs.items() if k.startswith("model_proxy_token")]
+        expected = {""}
+        if task == WorkflowTask.WRITE_DRAFT:
+            expected.update({"firstreview", "revisionwriter", "secondreview"})
+        assert {t.stage for t in tokens} == expected
+        assert len({t.model_run_id for t in tokens}) == len(expected)
+        assert all(t.task == task and t.model_config_id == "mc_selected" for t in tokens)
+        seen.append(task)
+        data = {"content": "学骑车。"} if task == WorkflowTask.WRITE_DRAFT else {
+            "status": "passed", "issues": []
+        }
+        return dify_response(envelope(task, data))
+
+    async def succeeded(token):
+        assert codec.decode(token).task == seen[-1]
+        return routing == "enabled"
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(handler), base_url="https://dify.test/v1/"
+    ) as http_client:
+        client = DifyClient(
+            base_url="https://dify.test/v1", api_keys=dict.fromkeys(WorkflowTask, "shared"),
+            unified_tasks=frozenset(WorkflowTask), timeout_seconds=1, max_retries=0,
+            retry_backoff_seconds=0, http_client=http_client,
+        )
+        gateway = DifyAgentGateway(
+            client, InMemoryWorkflowRunRecorder(), proxy_succeeded=succeeded,
+            model_run_token_issuer=None if routing == "disabled" else codec,
+        )
+        call = gateway.write_draft(
+            StoryCard(title="骑车", event="学骑车。"), conversation_id="c_test",
+            context={"__model_user_id": "u_owner", "__model_config_id": "mc_selected"},
+        )
+        if routing == "enabled":
+            assert (await call).verification.status == "passed"
+            assert seen == [WorkflowTask.WRITE_DRAFT, WorkflowTask.VERIFY_DRAFT]
+        else:
+            with pytest.raises(DifyOutputError):
+                await call
+            assert seen == ([] if routing == "disabled" else [WorkflowTask.WRITE_DRAFT])

@@ -139,15 +139,22 @@ class ModelConfigService:
         repository: ModelConfigRepository,
         *,
         encryption_key: str,
+        allowed_urls: frozenset[str] | None = None,
         http_client: httpx.AsyncClient | None = None,
         http_transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         if http_client is not None and http_transport is not None:
             raise ValueError("http_client and http_transport cannot both be supplied")
         self._repository = repository
+        self._allowed_urls = allowed_urls
         self._cipher = ApiKeyCipher(encryption_key)
         self._owns_client = http_client is None
         self._http_client = http_client or httpx.AsyncClient(transport=http_transport)
+
+    def _check_url(self, url: str) -> None:
+        if self._allowed_urls is not None and url.rstrip("/") not in self._allowed_urls:
+            raise DomainError(code=ErrorCode.ACTION_NOT_ALLOWED, status_code=403,
+                              message="该模型地址未获服务器允许，请联系管理员配置。")
 
     async def list(self, user: User) -> ModelConfigListResponse:
         items = await self._repository.list_for_user(user.user_id)
@@ -166,6 +173,7 @@ class ModelConfigService:
         is_default: bool,
         enabled: bool,
     ) -> ModelConfigOut:
+        self._check_url(base_url)
         existing = await self._repository.list_for_user(user.user_id)
         config = UserModelConfig(
             model_config_id=f"mc_{uuid4().hex}",
@@ -199,6 +207,10 @@ class ModelConfigService:
         enabled: bool | None = None,
     ) -> ModelConfigOut:
         current = await self._require(user.user_id, model_config_id)
+        self._check_url(base_url or current.base_url)
+        if base_url and base_url != current.base_url and not api_key:
+            raise DomainError(code=ErrorCode.ACTION_NOT_ALLOWED, status_code=400,
+                              message="更换模型接口地址时，请重新输入密钥。")
         updated = replace(
             current,
             display_name=display_name if display_name is not None else current.display_name,
@@ -261,6 +273,7 @@ class ModelConfigService:
                 status_code=409,
                 details={"model_config_id": model_config_id},
             )
+        self._check_url(config.base_url)
         return RuntimeModelConfig(
             model_config_id=config.model_config_id,
             base_url=config.base_url,
@@ -274,6 +287,7 @@ class ModelConfigService:
         self, user: User, model_config_id: str
     ) -> ModelConnectionTestResponse:
         config = await self._require(user.user_id, model_config_id)
+        self._check_url(config.base_url)
         api_key = self._decrypt(config.api_key_ciphertext)
         started = monotonic()
         try:
