@@ -1,0 +1,63 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "data": {
+      "additionalProperties": false,
+      "properties": {
+        "question": {
+          "additionalProperties": false,
+          "properties": {
+            "slot": {
+              "enum": [
+                "event",
+                "scene",
+                "action",
+                "result",
+                "feeling"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "slot",
+            "text"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "question"
+      ],
+      "type": "object"
+    },
+    "error": {
+      "type": "null"
+    },
+    "ok": {
+      "type": "boolean"
+    },
+    "schema_version": {
+      "enum": [
+        "1.0.0"
+      ],
+      "type": "string"
+    },
+    "task": {
+      "enum": [
+        "compose_question"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "schema_version",
+    "ok",
+    "task",
+    "data",
+    "error"
+  ],
+  "type": "object"
+}

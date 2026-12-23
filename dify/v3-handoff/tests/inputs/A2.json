@@ -1,0 +1,27 @@
+{
+  "intent": "continue_chat",
+  "conversation_history": [
+    {
+      "role": "user",
+      "content": "去年和姐姐去了大理，在咖啡馆里避雨。"
+    },
+    {
+      "role": "assistant",
+      "content": "故事卡已经准备好了，您可以打开看看，也可以继续补充。"
+    }
+  ],
+  "current_story_card": {
+    "title": "和姐姐去大理",
+    "event": "去年和姐姐去了大理。",
+    "action": "在咖啡馆里避雨。",
+    "result": null,
+    "feeling": null
+  },
+  "answers": [
+    "去年和姐姐去了大理，在咖啡馆里避雨。"
+  ],
+  "answer_slots": [
+    "event"
+  ],
+  "profile": null
+}
