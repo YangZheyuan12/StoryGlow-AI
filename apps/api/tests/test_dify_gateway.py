@@ -439,9 +439,8 @@ async def test_continuous_unified_chat_and_revision(caplog, separate) -> None:
 
         if separate:
             await change(service.submit_turn, answer="故乡")
-            assert state.question.text == "Where?"
-            assert [task for task, _ in calls] == [WorkflowTask.ANALYZE_TURN, WorkflowTask.COMPOSE_QUESTION]
-            assert calls[-1][1]["missing_slots"] == []
+            assert state.question.text == "我记下了。"
+            assert [task for task, _ in calls] == [WorkflowTask.ANALYZE_TURN]
         for i in range(3 if separate else 4):
             await change(service.submit_turn, answer=f"片段{i}")
             assert state.ui_state == "question"
@@ -467,7 +466,7 @@ async def test_continuous_unified_chat_and_revision(caplog, separate) -> None:
         await change(service.complete)
         logs = "\n".join(caplog.messages)
         assert logs.count("stage=draft") == 2
-        count = 16 if separate else 12
+        count = 15 if separate else 12
         assert f"stage=saved calls={count} attempts={count} failures=0" in logs
         assert f"reported_tokens=0 unknown_attempts={count}" in logs
         assert "intent=continue_chat" in logs and "verification=passed" in logs

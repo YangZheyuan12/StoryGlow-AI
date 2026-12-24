@@ -33,10 +33,16 @@ from app.services.conversation import ConversationService
 from app.services.entities import User
 from app.services.model_configs import ModelConfigService
 from app.services.quota import QuotaService
+from app.services.photo import photo_opening
 
 router = APIRouter(prefix="/conversations", tags=["conversations"])
 Service = Annotated[ConversationService, Depends(get_conversation_service)]
 Models = Annotated[ModelConfigService, Depends(get_model_config_service)]
+
+
+@router.get("/photo-mode", operation_id="photoMode")
+async def photo_mode(request: Request, user: Annotated[User | None, Depends(conversation_user)]) -> dict[str, bool]:
+    return {"enabled": request.app.state.settings.vision_enabled}
 
 
 @router.post(
@@ -58,11 +64,13 @@ async def create_conversation(
     model_config_id = (
         await models.initial_selection(user, body.model_config_id) if user is not None else None
     )
+    opening = await photo_opening(request.app.state.settings, body.photo_start, body.photo_jpeg)
     response = await service.create(
         body.request_id,
         profile,
         user.user_id if user else None,
         model_config_id,
+        opening=opening,
     )
     request.state.conversation_id = response.conversation_id
     return response

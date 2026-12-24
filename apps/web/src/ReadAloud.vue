@@ -35,6 +35,7 @@ function trackPlayback(state) {
   const method = state === 'idle' ? 'removeEventListener' : 'addEventListener'
   document[method]('visibilitychange', hide)
   window[method]('pagehide', stop)
+  window[method]('storyglow-stop-reading', stop)
 }
 watch(status, trackPlayback)
 onBeforeUnmount(() => {

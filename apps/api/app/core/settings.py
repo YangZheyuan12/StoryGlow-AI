@@ -16,6 +16,14 @@ class Settings(BaseSettings):
     )
     api_docs_enabled: bool | None = None
     # Conversation routes require a logged-in user. Disable only for local mock demos.
+    vision_api_url: str = ""
+    vision_api_key: str = Field(default="", repr=False)
+    vision_model: str = ""
+
+    @property
+    def vision_enabled(self) -> bool:
+        return bool(self.vision_api_url.startswith("https://") and self.vision_model and self.vision_api_key)
+
     auth_required: bool = True
     # When non-empty, registration must supply this invite code (internal testing).
     registration_invite_code: str = ""

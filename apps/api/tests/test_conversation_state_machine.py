@@ -213,6 +213,8 @@ async def test_version_conflict_does_not_mutate_state_or_call_agent() -> None:
 
 
 class InterviewAgent(MockAgentGateway):
+    action = None
+
     def __init__(self):
         self.prompts = 0
 
@@ -220,7 +222,7 @@ class InterviewAgent(MockAgentGateway):
         return AnalyzeTurnData(
             facts={"title": "学骑车", "event": answers[-1]},
             ready_to_generate=False,
-            missing_slots=[] if len(answers) <= 3 else ["scene"],
+            missing_slots=["scene"], next_action=self.action,
             reply="六十二岁学会骑自行车，这件事我记下了。",
             safety_flag="review" if "隐私" in answers[-1] else "safe",
         )
@@ -231,7 +233,7 @@ class InterviewAgent(MockAgentGateway):
 
 
 @pytest.mark.asyncio
-async def test_prompt_budget_and_explicit_resume():
+async def test_no_forced_review_and_explicit_resume():
     agent = InterviewAgent()
     service = ConversationService(InMemoryConversationRepository(), agent, separate_questions=True)
     state = await service.create(uuid4())
@@ -240,24 +242,26 @@ async def test_prompt_budget_and_explicit_resume():
             state.conversation_id, request_id=uuid4(), expected_version=state.version,
             answer=f"学骑车的片段{turn}",
         )
-        if turn < 8:
-            assert state.question.text.startswith("当时发生了什么？")
-            assert ("整理故事" in state.message) == (turn in (3, 5))
-            assert ("不用每题都答" in state.message) == (turn == 5)
-    assert agent.prompts == 7
-    assert state.ui_state == UIState.REVIEW and state.question is None
+        assert state.question.text == "当时发生了什么？"
+    assert agent.prompts == 8
+    assert state.ui_state == UIState.QUESTION
+    state = await service.organize(
+        state.conversation_id, request_id=uuid4(), expected_version=state.version,
+        intent="organize",
+    )
+    assert state.ui_state == UIState.REVIEW
     assert state.story_card.event == "学骑车的片段8"
     state = await service.organize(
         state.conversation_id, request_id=uuid4(), expected_version=state.version,
         intent="continue_chat",
     )
-    assert state.ui_state == UIState.QUESTION and agent.prompts == 8
+    assert state.ui_state == UIState.QUESTION and agent.prompts == 9
     state = await service.submit_turn(
         state.conversation_id, request_id=uuid4(), expected_version=state.version,
         answer="其实是在公园。",
     )
     assert state.story_card.event == "其实是在公园。"
-    assert state.ui_state == UIState.REVIEW and agent.prompts == 8
+    assert state.ui_state == UIState.QUESTION and agent.prompts == 10
 
 
 @pytest.mark.asyncio
@@ -269,6 +273,7 @@ async def test_prompt_budget_and_explicit_resume():
 ])
 async def test_organize_without_extra_question(answer):
     agent = InterviewAgent()
+    agent.action = "review"
     service = ConversationService(InMemoryConversationRepository(), agent, separate_questions=True)
     state = await service.create(uuid4())
     state = await service.submit_turn(
@@ -280,7 +285,7 @@ async def test_organize_without_extra_question(answer):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("answer", ["让我想想", "我还不想整理故事", "女儿说：“帮我整理一下吧。”"])
+@pytest.mark.parametrize("answer", ["帮我整理故事", "让我想想", "我还不想整理故事", "女儿说：“帮我整理一下吧。”"])
 async def test_pause_or_quoted_request_does_not_close(answer):
     agent = InterviewAgent()
     service = ConversationService(InMemoryConversationRepository(), agent, separate_questions=True)
@@ -291,3 +296,18 @@ async def test_pause_or_quoted_request_does_not_close(answer):
     assert state.ui_state == UIState.QUESTION
     assert agent.prompts == 1
     assert state.question.text == "当时发生了什么？"
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["respond", "clarify"])
+async def test_direct_reply_wins_over_missing_slot(action):
+    agent = InterviewAgent()
+    agent.action = action
+    service = ConversationService(InMemoryConversationRepository(), agent, separate_questions=True)
+    state = await service.create(uuid4())
+    state = await service.submit_turn(
+        state.conversation_id, request_id=uuid4(), expected_version=state.version,
+        answer="帮我整理故事",
+    )
+    assert state.ui_state == UIState.QUESTION
+    assert agent.prompts == 0
+    assert state.message == "六十二岁学会骑自行车，这件事我记下了。"

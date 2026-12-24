@@ -189,6 +189,8 @@ class MutationRequest(ContractModel):
 
 
 class CreateConversationRequest(ContractModel):
+    photo_start: bool = False
+    photo_jpeg: str | None = Field(default=None, min_length=4, max_length=1200000, repr=False)
     request_id: UUID
     profile: UserProfile | None = None
     model_config_id: str | None = Field(default=None, min_length=1, max_length=66)

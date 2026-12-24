@@ -100,8 +100,14 @@ const legacyCommand = {
   generate_draft: 'confirm_card',
 }
 
-export async function createConversation(_clientId, profile, modelConfigId = null) {
-  if (usingMock) return createMockConversation(profile)
+export async function photoEnabled() {
+  if (usingMock || contract === 'legacy') return false
+  return (await send(path + '/photo-mode', 'GET', null, 5000)).enabled === true
+}
+
+export async function createConversation(_clientId, profile, modelConfigId = null, photo = null) {
+  if (usingMock) return createMockConversation(profile, !!photo)
+  if (photo && contract === 'legacy') throw new Error('当前版本请使用直接聊聊。')
   if (contract === 'legacy') {
     const data = await request(path, 'POST', { client_id: _clientId })
     return normalizeLegacy(data)
@@ -109,6 +115,7 @@ export async function createConversation(_clientId, profile, modelConfigId = nul
   return request(path, 'POST', {
     request_id: createId(),
     profile: profile || null,
+    ...(photo ? { photo_start: true, photo_jpeg: photo.jpeg || null } : {}),
     model_config_id: modelConfigId,
   })
 }
