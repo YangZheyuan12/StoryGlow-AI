@@ -1,226 +1,398 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
-import { listCommunityStories, setCommunityStoryLike, usingMock } from './api.js'
+import {
+  addCommunityComment,
+  deleteCommunityComment,
+  getCommunityProfile,
+  listCommunityStories,
+  listNotifications,
+  markNotificationsRead,
+  reportCommunityStory,
+  setCommunityStoryLike,
+  setCommunityUserBlock,
+  setStoryVisibility,
+  usingMock,
+} from './api.js'
+import ReadAloud from './ReadAloud.vue'
 
 const props = defineProps({ active: { type: Boolean, default: false } })
 const emit = defineEmits(['write', 'notify'])
 
+const view = ref('feed')
 const remoteStories = ref([])
+const notifications = ref([])
+const unread = ref(0)
+const profile = ref(null)
 const loading = ref(false)
+const loadingMore = ref(false)
 const loadError = ref('')
+const nextOffset = ref(null)
+const query = ref('')
+
+const demoStories = ref([
+  {
+    id: 'demo-retirement-dance', authorId: 'demo-wang', author: '王建国', initial: '王',
+    color: '#6D8BFF', meta: '示例故事', title: '第一次站上舞台，我手心全是汗',
+    content: '老年大学办汇演，我被拉去报名。排练时总想退出，可真站到台上，看见台下老伴举着手机拍我，我忽然就不紧张了。曲子响起来，我们跳得不算整齐，但每个人都笑得特别亮。下台以后，老伴说：你比年轻时候还精神。那一刻我觉得，退休不是故事的结尾。',
+    likes: 34, liked: false, mine: false, visibility: 'public', comments: [], commentCount: 0,
+    expanded: false, liking: false, showComments: false, commentText: '', replyTo: null, demo: true,
+  },
+  {
+    id: 'demo-balcony-garden', authorId: 'demo-li', author: '李秀英', initial: '李',
+    color: '#3BB09A', meta: '示例故事', title: '我把阳台种成了一小片菜园',
+    content: '刚开始只是几盆葱，后来泡沫箱也摆满了。每天早上浇水、看看有没有长出新叶子，比上班时还准时。第一茬小青菜摘下来那天，我拍了张照片发给女儿。她回我一个大大的赞。原来开心的事不需要多大，一小把青菜就够了。',
+    likes: 21, liked: false, mine: false, visibility: 'public', comments: [], commentCount: 0,
+    expanded: false, liking: false, showComments: false, commentText: '', replyTo: null, demo: true,
+  },
+])
+
+const colors = ['#6D8BFF', '#3BB09A', '#EE9A6D', '#5B6EE1']
+
+function storyColor(name = '') {
+  const sum = [...name].reduce((total, char) => total + char.codePointAt(0), 0)
+  return colors[sum % colors.length]
+}
+
+function formatDate(value) {
+  const date = new Date(value)
+  return Number.isNaN(date.getTime())
+    ? '时间未知'
+    : date.toLocaleDateString('zh-CN', { month: 'long', day: 'numeric' })
+}
 
 function toFeed(story) {
-  const content = story.content || ''
+  const author = story.author_name || '故事朋友'
   return {
     id: story.story_id,
-    author: story.author_name,
-    initial: (story.author_name || '友').slice(0, 1),
-    color: '#6D8BFF',
-    meta: new Date(story.published_at).toLocaleDateString('zh-CN'),
-    banner: story.mine ? '我发布的故事' : '',
-    title: story.title,
-    excerpt: content.slice(0, 60),
-    more: content.length > 60 ? content.slice(60) : '',
-    tags: story.mine ? [{ text: '我的故事', cls: 'badge-soft' }] : [],
-    likes: story.likes || 0,
-    comments: 0,
-    followed: false,
+    authorId: story.author_id,
+    author,
+    initial: author.slice(0, 1),
+    color: storyColor(author),
+    meta: formatDate(story.published_at),
+    title: story.title || '未命名的故事',
+    content: story.content || '',
+    imageUrls: story.image_urls || [],
+    likes: Number(story.likes) || 0,
     liked: Boolean(story.liked),
-    bookmarked: false,
+    mine: Boolean(story.mine),
+    visibility: story.visibility || 'public',
+    comments: story.comments || [],
+    commentCount: Number(story.comment_count) || 0,
     expanded: false,
+    liking: false,
     showComments: false,
-    comment: '',
-    feeds: ['all', 'new'],
-    keywords: content,
-    remote: true,
+    commentText: '',
+    replyTo: null,
+    sendingComment: false,
+    demo: false,
   }
 }
 
-async function loadRemote() {
+async function loadStories(reset = true) {
   if (usingMock) return
-  loading.value = true
+  const offset = reset ? 0 : nextOffset.value
+  if (!reset && offset == null) return
+  reset ? loading.value = true : loadingMore.value = true
   loadError.value = ''
   try {
-    const page = await listCommunityStories()
-    remoteStories.value = page.items.map(toFeed)
+    const page = await listCommunityStories(offset)
+    const incoming = (page.items || []).map(toFeed)
+    remoteStories.value = reset ? incoming : [...remoteStories.value, ...incoming]
+    nextOffset.value = page.next_offset
   } catch (failure) {
     loadError.value = failure.message
+  } finally {
+    loading.value = loadingMore.value = false
+  }
+}
+
+async function refreshNotifications() {
+  if (usingMock) return
+  try {
+    const result = await listNotifications()
+    notifications.value = result.items || []
+    unread.value = result.unread || 0
+  } catch (failure) {
+    emit('notify', failure.message)
+  }
+}
+
+watch(() => props.active, isActive => {
+  if (isActive) Promise.all([loadStories(), refreshNotifications()])
+}, { immediate: true })
+
+const activeStories = computed(() => {
+  if (view.value === 'profile') return profile.value?.stories || []
+  return usingMock ? demoStories.value : remoteStories.value
+})
+
+const filtered = computed(() => {
+  const value = query.value.trim().toLocaleLowerCase('zh-CN')
+  if (!value) return activeStories.value
+  return activeStories.value.filter(story =>
+    [story.author, story.title, story.content].join(' ').toLocaleLowerCase('zh-CN').includes(value),
+  )
+})
+
+function visibleContent(story) {
+  if (story.expanded || story.content.length <= 150) return story.content
+  return `${story.content.slice(0, 150).trimEnd()}……`
+}
+
+function spokenContent(story) {
+  return `${story.title}。\n${story.content}`
+}
+
+function requireReal(story) {
+  if (!story.demo) return true
+  emit('notify', '示例故事不能互动，连接后端并登录后即可使用完整社区功能。')
+  return false
+}
+
+async function toggleLike(story) {
+  if (!requireReal(story) || story.mine || story.liking) {
+    if (story.mine) emit('notify', '这是您自己的故事，分享给朋友来点赞吧。')
+    return
+  }
+  const previous = { liked: story.liked, likes: story.likes }
+  const desired = !story.liked
+  story.liking = true
+  story.liked = desired
+  story.likes = Math.max(0, story.likes + (desired ? 1 : -1))
+  try {
+    const result = await setCommunityStoryLike(story.id, desired)
+    story.liked = Boolean(result.liked)
+    story.likes = Number(result.likes) || 0
+    emit('notify', story.liked ? '已点赞。' : '已取消点赞。')
+  } catch (failure) {
+    Object.assign(story, previous)
+    emit('notify', failure.message)
+  } finally {
+    story.liking = false
+  }
+}
+
+function replyTo(story, comment) {
+  story.showComments = true
+  story.replyTo = comment
+}
+
+async function sendComment(story) {
+  if (!requireReal(story) || story.sendingComment) return
+  const content = story.commentText.trim()
+  if (!content) return emit('notify', '先写一句想说的话吧。')
+  story.sendingComment = true
+  try {
+    const comment = await addCommunityComment(story.id, content, story.replyTo?.comment_id)
+    story.comments.push(comment)
+    story.commentCount = story.comments.length
+    story.commentText = ''
+    story.replyTo = null
+    story.showComments = true
+    emit('notify', '评论已发表。')
+  } catch (failure) {
+    emit('notify', failure.message)
+  } finally {
+    story.sendingComment = false
+  }
+}
+
+async function removeComment(story, comment) {
+  try {
+    await deleteCommunityComment(comment.comment_id)
+    story.comments = story.comments.filter(item => item.comment_id !== comment.comment_id)
+    story.commentCount = story.comments.length
+    emit('notify', '评论已删除。')
+  } catch (failure) {
+    emit('notify', failure.message)
+  }
+}
+
+async function openNotifications() {
+  view.value = 'notifications'
+  await refreshNotifications()
+  if (unread.value) {
+    await markNotificationsRead()
+    unread.value = 0
+    notifications.value.forEach(item => { item.read = true })
+  }
+}
+
+async function openProfile(userId) {
+  if (usingMock) return emit('notify', '连接后端后可以查看真实个人空间。')
+  loading.value = true
+  try {
+    const result = await getCommunityProfile(userId)
+    profile.value = { ...result, stories: (result.stories || []).map(toFeed) }
+    view.value = 'profile'
+    query.value = ''
+  } catch (failure) {
+    emit('notify', failure.message)
   } finally {
     loading.value = false
   }
 }
 
-// Refresh each time the tab is opened so new posts and withdrawals show up.
-watch(() => props.active, isActive => { if (isActive) loadRemote() }, { immediate: true })
-
-const stories = ref([
-  {
-    id: 1, author: '王建国', initial: '王', color: '#6D8BFF', meta: '退休教师 · 上海 · 2 小时前',
-    banner: '社区精选 · 退休新生活', title: '第一次站上舞台，我手心全是汗',
-    excerpt: '老年大学办汇演，我被拉去报名。排练时总想退出，可真站到台上，看见台下老伴举着手机拍我……',
-    more: '我忽然就不紧张了。曲子响起来，我们跳得不算整齐，但每个人都笑得特别亮。下台以后，老伴说：你比年轻时候还精神。那一刻我觉得，退休不是故事的结尾。',
-    tags: [{ text: '退休新生活', cls: 'badge-soft' }, { text: '舞台', cls: 'badge-accent' }, { text: '舞蹈', cls: 'badge-line' }],
-    likes: 34, comments: 8, followed: false, liked: false, bookmarked: false, expanded: false, showComments: false, comment: '',
-    feeds: ['all', 'hobby'], keywords: '舞台 手心 跳舞 退休',
-  },
-  {
-    id: 2, author: '李秀英', initial: '李', color: '#3BB09A', meta: '退休会计 · 成都 · 5 小时前',
-    banner: '新发布 · 生活观察', title: '我把阳台种成了一小片菜园',
-    excerpt: '刚开始只是几盆葱，后来泡沫箱也摆满了。每天早上浇水、看看有没有长出新叶子，比上班时还准时。',
-    more: '第一茬小青菜摘下来那天，我拍了张照片发给女儿。她回我一个大大的赞。原来开心的事不需要多大，一小把青菜就够了。',
-    tags: [{ text: '园艺', cls: 'badge-mint' }, { text: '退休生活', cls: 'badge-soft' }],
-    likes: 21, comments: 5, followed: false, liked: false, bookmarked: false, expanded: false, showComments: false, comment: '',
-    feeds: ['all', 'new', 'hobby'], keywords: '阳台 菜园 青菜 园艺',
-  },
-  {
-    id: 3, author: '周敏', initial: '周', color: '#EE9A6D', meta: '退休工人 · 杭州 · 昨天',
-    banner: '', title: '老同事聚会，我们聊起了年轻时候',
-    excerpt: '三十年没见，一坐下来还是先聊厂里那台老机器。有人记得我当年加班到半夜，我自己都忘了。',
-    more: '大家笑着笑着就安静了一下。原来我们记住的不是机器，是一起熬过来的那些日子。回家路上我想，得趁记得清楚，把这些写下来。',
-    tags: [{ text: '老友记', cls: 'badge-gold' }, { text: '回忆', cls: 'badge-line' }],
-    likes: 56, comments: 12, followed: true, liked: false, bookmarked: false, expanded: false, showComments: false, comment: '',
-    feeds: ['all', 'follow'], keywords: '老同事 聚会 年轻 工厂',
-  },
-  {
-    id: 4, author: '赵桂芳', initial: '赵', color: '#5B6EE1', meta: '退休护士 · 南京 · 2 天前',
-    banner: '', title: '学会发语音以后，我和孙女聊得更多了',
-    excerpt: '以前打字慢，总怕打扰她。现在我每天发一条语音，说说今天买了什么菜、天气好不好。',
-    more: '她有时候隔很久才回，但我知道她听着呢。上个星期她忽然回了一句：奶奶，我每天最想听的就是你的声音。',
-    tags: [{ text: '家人', cls: 'badge-soft' }, { text: '新技能', cls: 'badge-accent' }],
-    likes: 43, comments: 9, followed: false, liked: false, bookmarked: false, expanded: false, showComments: false, comment: '',
-    feeds: ['all', 'new'], keywords: '智能手机 孙女 语音 学',
-  },
-])
-
-const filter = ref('all')
-const query = ref('')
-
-const source = computed(() => (usingMock ? stories.value : remoteStories.value))
-
-const filtered = computed(() => {
-  const q = query.value.trim().toLowerCase()
-  return source.value.filter(story => {
-    const inFilter = filter.value === 'all' || story.feeds.includes(filter.value)
-    const haystack = [story.author, story.title, story.excerpt, story.more, story.keywords].join(' ').toLowerCase()
-    return inFilter && (!q || haystack.includes(q))
-  })
-})
-
-function toggleFollow(story) {
-  story.followed = !story.followed
-  emit('notify', story.followed ? '已关注，下次可以在「我关注的」里看到' : '已取消关注')
+function showFeed() {
+  view.value = 'feed'
+  profile.value = null
 }
 
-async function toggleLike(story) {
-  if (story.remote && story.banner === '我发布的故事') {
-    emit('notify', '自己的故事不用点赞，分享给朋友看看吧')
-    return
-  }
-  const previous = story.liked
-  story.liked = !previous
-  story.likes += story.liked ? 1 : -1
+async function changeVisibility(story, visibility) {
+  const previous = story.visibility
+  story.visibility = visibility
   try {
-    if (story.remote) {
-      const result = await setCommunityStoryLike(story.id, story.liked)
-      story.liked = result.liked
-      story.likes = result.likes
-    }
-    emit('notify', story.liked ? '已点赞，谢谢您的鼓励' : '已取消点赞')
+    await setStoryVisibility(story.id, visibility)
+    emit('notify', visibility === 'public' ? '故事已公开。' : '故事已设为仅自己可见。')
   } catch (failure) {
-    story.liked = previous
-    story.likes += previous ? 1 : -1
+    story.visibility = previous
     emit('notify', failure.message)
   }
 }
 
-function toggleBookmark(story) {
-  story.bookmarked = !story.bookmarked
-  emit('notify', story.bookmarked ? '已加入我的收藏' : '已取消收藏')
+async function shareStory(story) {
+  const share = { title: story.title, text: `${story.title}\n${story.content}`, url: window.location.href }
+  try {
+    if (navigator.share) await navigator.share(share)
+    else {
+      await navigator.clipboard.writeText(`${share.text}\n${share.url}`)
+      emit('notify', '故事和链接已复制，可以发给朋友了。')
+    }
+  } catch (failure) {
+    if (failure.name !== 'AbortError') emit('notify', '暂时无法分享，请稍后再试。')
+  }
 }
 
-function sendComment(story) {
-  if (!story.comment.trim()) return emit('notify', '先写一句鼓励的话吧')
-  story.comment = ''
-  emit('notify', '评论已提交（原型演示）')
+async function reportStory(story) {
+  if (!requireReal(story)) return
+  try {
+    await reportCommunityStory(story.id, 'other', '用户从社区动态菜单提交')
+    emit('notify', '举报已提交，我们会尽快核查。')
+  } catch (failure) {
+    emit('notify', failure.message)
+  }
 }
+
+async function blockAuthor(story) {
+  if (!requireReal(story) || !window.confirm(`屏蔽 ${story.author} 后，将不再看到对方的故事和评论。确定继续吗？`)) return
+  try {
+    await setCommunityUserBlock(story.authorId, true)
+    remoteStories.value = remoteStories.value.filter(item => item.authorId !== story.authorId)
+    showFeed()
+    emit('notify', `已屏蔽 ${story.author}。`)
+  } catch (failure) {
+    emit('notify', failure.message)
+  }
+}
+
+const notificationText = item => ({
+  like: `赞了您的故事《${item.story_title}》`,
+  comment: `评论了《${item.story_title}》`,
+  reply: `回复了您在《${item.story_title}》下的评论`,
+})[item.kind] || `与《${item.story_title}》发生了互动`
 </script>
 
 <template>
-  <section class="page-inner">
-    <div class="page-head">
+  <section class="community-page">
+    <div class="page-head community-head">
       <div>
-        <h1>看看大家的故事</h1>
-        <p>这里都是真实生活里的小片段。读一读，也许会想起自己的故事。</p>
+        <button v-if="view === 'profile'" class="text-action back-action" type="button" @click="showFeed">← 返回社区</button>
+        <h1>{{ view === 'profile' ? `${profile?.display_name || ''}的故事空间` : '故事社区' }}</h1>
+        <p v-if="view === 'profile'">{{ profile?.story_count || 0 }} 篇故事 · 收到 {{ profile?.likes_received || 0 }} 个赞</p>
+        <p v-else>像逛空间一样读故事、听故事，也留下您的鼓励。</p>
       </div>
-      <div class="head-actions">
-        <button class="btn btn-ghost" type="button" @click="emit('notify', '发布功能将在后端上线后开放')">发布我的故事</button>
-        <button class="btn btn-primary" type="button" @click="emit('write')">我也写一篇</button>
-      </div>
+      <button class="btn btn-primary" type="button" @click="emit('write')">发表故事</button>
     </div>
 
-    <div class="toolbar">
-      <div class="inline-search"><span class="search-ico">⌕</span><input v-model="query" placeholder="搜索故事或话题"></div>
-      <div class="filter-row">
-        <button v-for="item in [{ key: 'all', label: '精选' }, { key: 'new', label: '最新' }, { key: 'follow', label: '我关注的' }, { key: 'hobby', label: '同好推荐' }]" :key="item.key" class="chip" :class="{ selected: filter === item.key }" type="button" @click="filter = item.key">{{ item.label }}</button>
-      </div>
-      <span class="hint-text">示例内容 · 正式上线后由服务端提供</span>
+    <div v-if="view !== 'profile'" class="community-tabs" aria-label="社区视图">
+      <button type="button" :class="{ selected: view === 'feed' }" @click="showFeed">全部故事</button>
+      <button type="button" :class="{ selected: view === 'notifications' }" @click="openNotifications">
+        互动消息 <span v-if="unread" class="unread-badge">{{ unread > 99 ? '99+' : unread }}</span>
+      </button>
     </div>
 
-    <article v-for="story in filtered" :key="story.id" class="card feed-card">
-      <div class="author-row">
-        <span class="author-avatar" :style="{ background: story.color }">{{ story.initial }}</span>
-        <div class="info"><b>{{ story.author }}</b><small>{{ story.meta }}</small></div>
-        <button class="btn btn-ghost btn-sm follow-btn" type="button" @click="toggleFollow(story)">{{ story.followed ? '已关注' : '关注' }}</button>
+    <template v-if="view !== 'notifications'">
+      <div class="community-search">
+        <span class="search-ico" aria-hidden="true">⌕</span>
+        <label class="sr-only" for="communitySearch">搜索故事</label>
+        <input id="communitySearch" v-model="query" type="search" placeholder="搜索故事或作者">
       </div>
-      <div v-if="story.banner" class="feed-banner">{{ story.banner }}</div>
-      <h3>{{ story.title }}</h3>
-      <p class="excerpt">{{ story.excerpt }}</p>
-      <p v-if="story.expanded" class="more-text">{{ story.more }}</p>
-      <div class="feed-tags"><span v-for="tag in story.tags" :key="tag.text" class="badge" :class="tag.cls">{{ tag.text }}</span></div>
-      <div class="feed-foot">
-        <button class="mini-btn like" :class="{ on: story.liked }" type="button" @click="toggleLike(story)"><span>♡</span><span>{{ story.likes }}</span></button>
-        <button class="mini-btn" type="button" @click="story.showComments = !story.showComments"><span>▤</span><span>{{ story.comments }} 条评论</span></button>
-        <button class="mini-btn" :class="{ on: story.bookmarked }" type="button" @click="toggleBookmark(story)"><span>▧</span><span>{{ story.bookmarked ? '已收藏' : '收藏' }}</span></button>
-        <button class="mini-btn expand" type="button" @click="story.expanded = !story.expanded">{{ story.expanded ? '收起' : '读全文' }}</button>
-      </div>
-      <div v-if="story.showComments" class="comment-box">
-        <input v-model="story.comment" placeholder="说点鼓励的话……">
-        <button class="btn btn-primary btn-sm" type="button" @click="sendComment(story)">发送回答</button>
-      </div>
-    </article>
+      <p v-if="usingMock" class="hint-text community-hint">当前为示例故事；连接后端后可使用评论、消息和个人空间。</p>
 
-    <div class="card side-card">
-      <div class="card-head"><h2>热门话题</h2></div>
-      <ul class="topic-list">
-        <li v-for="(topic, index) in [
-          { name: '#退休新生活', count: '1,286 篇故事' },
-          { name: '#老友记', count: '842 篇故事' },
-          { name: '#我的第一支舞', count: '516 篇故事' },
-          { name: '#阳台上的春天', count: '308 篇故事' },
-        ]" :key="topic.name">
-          <span class="topic-rank" :class="{ top: index < 2 }">{{ index + 1 }}</span>
-          <div class="txt"><b>{{ topic.name }}</b><small>{{ topic.count }}</small></div>
-        </li>
-      </ul>
-    </div>
-
-    <div class="card side-card">
-      <div class="card-head"><h2>本周故事人</h2><span class="badge badge-gold">社区推荐</span></div>
-      <div class="featured-person">
-        <span class="author-avatar" style="width:46px;height:46px;background:#3BB09A">李</span>
-        <div class="info"><b>李秀英</b><small>分享了 7 篇阳台种植日记</small></div>
-        <button class="btn btn-soft btn-sm" type="button" @click="emit('notify', '个人主页将在社区上线后开放')">看看</button>
+      <div v-if="loadError" class="card community-state" role="alert">
+        <b>社区故事暂时没有加载出来</b><p>{{ loadError }}</p>
+        <button class="btn btn-ghost btn-sm" type="button" @click="loadStories">再试一次</button>
       </div>
-    </div>
+      <div v-else-if="loading && !filtered.length" class="card community-state" role="status">正在读取故事……</div>
+      <div v-else-if="!filtered.length" class="card community-state">
+        <b>{{ query.trim() ? '没有找到相关故事' : '这里还没有故事' }}</b>
+        <p>{{ query.trim() ? '换个关键词试试吧。' : '写下第一篇故事，和大家分享您的生活。' }}</p>
+      </div>
 
-    <div class="card side-card">
-      <div class="card-head"><h2>社区公约</h2></div>
-      <ul class="rule-list">
-        <li>只讲自己真实经历过的事。</li>
-        <li>不写出自己和他人的电话、住址等隐私。</li>
-        <li>别人的故事，请先鼓励再建议。</li>
-        <li>觉得故事打动您，就留一句温暖的话。</li>
-      </ul>
-    </div>
+      <article v-for="story in filtered" v-else :key="story.id" class="card feed-card community-story">
+        <div class="author-row">
+          <button class="avatar-button" type="button" :aria-label="`查看${story.author}的空间`" @click="openProfile(story.authorId)">
+            <span class="author-avatar" :style="{ background: story.color }" aria-hidden="true">{{ story.initial }}</span>
+          </button>
+          <button class="info author-link" type="button" @click="openProfile(story.authorId)">
+            <b>{{ story.author }}</b>
+            <small>{{ story.mine ? `我发布的 · ${story.meta}` : story.meta }}</small>
+          </button>
+          <select v-if="story.mine && !story.demo" class="visibility-select" :value="story.visibility" aria-label="谁可以看" @change="changeVisibility(story, $event.target.value)">
+            <option value="public">所有人可见</option>
+            <option value="private">仅自己可见</option>
+          </select>
+          <details v-else class="story-menu">
+            <summary aria-label="更多操作">•••</summary>
+            <div class="story-menu-pop">
+              <button type="button" @click="reportStory(story)">举报故事</button>
+              <button type="button" @click="blockAuthor(story)">屏蔽作者</button>
+            </div>
+          </details>
+        </div>
+
+        <h2>{{ story.title }}</h2>
+        <p class="community-content">{{ visibleContent(story) }}</p>
+        <div v-if="story.imageUrls.length" class="story-images">
+          <img v-for="url in story.imageUrls" :key="url" :src="url" alt="故事配图">
+        </div>
+        <button v-if="story.content.length > 150" class="text-action" type="button" :aria-expanded="story.expanded" @click="story.expanded = !story.expanded">{{ story.expanded ? '收起' : '展开全文' }}</button>
+
+        <div class="community-actions">
+          <ReadAloud :text="spokenContent(story)" label="朗读" />
+          <button class="social-button" :class="{ on: story.liked }" type="button" :disabled="story.liking" :aria-pressed="story.liked" :aria-label="story.mine ? `获得 ${story.likes} 个赞` : `${story.liked ? '取消点赞' : '点赞'}，当前 ${story.likes} 个赞`" @click="toggleLike(story)">
+            <span aria-hidden="true">{{ story.liked ? '♥' : '♡' }}</span>{{ story.likes ? story.likes : '点赞' }}
+          </button>
+          <button class="social-button" type="button" @click="story.showComments = !story.showComments">
+            <span aria-hidden="true">▤</span>{{ story.commentCount ? story.commentCount : '评论' }}
+          </button>
+          <button class="social-button" type="button" @click="shareStory(story)"><span aria-hidden="true">↗</span>分享</button>
+        </div>
+
+        <section v-if="story.showComments" class="story-comments" aria-label="评论区">
+          <div v-if="story.comments.length" class="comment-list">
+            <div v-for="comment in story.comments" :key="comment.comment_id" class="comment-item">
+              <p><button type="button" @click="openProfile(comment.author_id)">{{ comment.author_name }}</button><span v-if="comment.reply_to_name"> 回复 {{ comment.reply_to_name }}</span>：{{ comment.content }}</p>
+              <div><small>{{ formatDate(comment.created_at) }}</small><button type="button" @click="replyTo(story, comment)">回复</button><button v-if="comment.mine" type="button" @click="removeComment(story, comment)">删除</button></div>
+            </div>
+          </div>
+          <p v-else class="hint-text">还没有评论，来留第一句话吧。</p>
+          <form class="comment-form" @submit.prevent="sendComment(story)">
+            <div v-if="story.replyTo" class="replying">回复 {{ story.replyTo.author_name }} <button type="button" @click="story.replyTo = null">取消</button></div>
+            <div><input v-model="story.commentText" maxlength="500" :placeholder="story.replyTo ? `回复 ${story.replyTo.author_name}…` : '写下您的评论…'" aria-label="评论内容"><button class="btn btn-primary btn-sm" type="submit" :disabled="story.sendingComment">{{ story.sendingComment ? '发送中…' : '发送' }}</button></div>
+          </form>
+        </section>
+      </article>
+
+      <button v-if="view === 'feed' && nextOffset != null" class="btn btn-ghost load-more" type="button" :disabled="loadingMore" @click="loadStories(false)">{{ loadingMore ? '加载中…' : '查看更多故事' }}</button>
+    </template>
+
+    <section v-else class="notification-list">
+      <div v-if="!notifications.length" class="card community-state"><b>还没有互动消息</b><p>别人点赞、评论或回复后，会显示在这里。</p></div>
+      <button v-for="item in notifications" :key="item.notification_id" class="card notification-item" :class="{ unread: !item.read }" type="button" @click="openProfile(item.actor_id)">
+        <span class="notification-dot" aria-hidden="true"></span>
+        <span><b>{{ item.actor_name }}</b> {{ notificationText(item) }}<small>{{ formatDate(item.created_at) }}</small><em v-if="item.preview">“{{ item.preview }}”</em></span>
+      </button>
+    </section>
   </section>
 </template>

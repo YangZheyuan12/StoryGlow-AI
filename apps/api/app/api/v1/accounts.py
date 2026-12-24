@@ -15,15 +15,22 @@ from app.schemas.account import (
     AccountExport,
     AuthResponse,
     CommunityListResponse,
+    CommunityProfileOut,
     ConversationListResponse,
+    CreateCommentRequest,
     DeleteAccountRequest,
     LoginRequest,
+    NotificationListResponse,
     ProfileOverview,
     PublishedStoryOut,
     QuotaStatus,
     RegisterRequest,
+    ReportStoryRequest,
+    SocialActionResponse,
+    StoryCommentOut,
     StoryLikeResponse,
     UpdateMeRequest,
+    UpdateStoryVisibilityRequest,
     UserOut,
 )
 from app.services.accounts import AccountService
@@ -251,6 +258,143 @@ async def unlike_community_story(
     story_id: str, user: CurrentUser, accounts: Accounts
 ) -> StoryLikeResponse:
     return await accounts.set_story_like(user, story_id, liked=False)
+
+
+@community_router.post(
+    "/community/stories/{story_id}/comments",
+    response_model=StoryCommentOut,
+    status_code=status.HTTP_201_CREATED,
+    operation_id="commentCommunityStory",
+    summary="评论或回复社区故事",
+    responses={**UNAUTHORIZED_RESPONSE, **VALIDATION_ERROR_RESPONSES},
+)
+async def comment_community_story(
+    story_id: str,
+    body: CreateCommentRequest,
+    user: CurrentUser,
+    accounts: Accounts,
+) -> StoryCommentOut:
+    return await accounts.add_comment(
+        user,
+        story_id,
+        content=body.content,
+        parent_comment_id=body.parent_comment_id,
+    )
+
+
+@community_router.delete(
+    "/community/comments/{comment_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    operation_id="deleteCommunityComment",
+    summary="删除自己的评论",
+    responses=UNAUTHORIZED_RESPONSE,
+)
+async def delete_community_comment(
+    comment_id: str, user: CurrentUser, accounts: Accounts
+) -> Response:
+    await accounts.delete_comment(user, comment_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@me_router.get(
+    "/notifications",
+    response_model=NotificationListResponse,
+    operation_id="listMyNotifications",
+    summary="互动消息中心",
+    responses=UNAUTHORIZED_RESPONSE,
+)
+async def list_my_notifications(
+    user: CurrentUser,
+    accounts: Accounts,
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+) -> NotificationListResponse:
+    return await accounts.notifications(user, limit=limit)
+
+
+@me_router.post(
+    "/notifications/read",
+    response_model=SocialActionResponse,
+    operation_id="markMyNotificationsRead",
+    summary="将互动消息标为已读",
+    responses=UNAUTHORIZED_RESPONSE,
+)
+async def mark_my_notifications_read(
+    user: CurrentUser, accounts: Accounts
+) -> SocialActionResponse:
+    return await accounts.mark_notifications_read(user)
+
+
+@community_router.get(
+    "/community/users/{user_id}",
+    response_model=CommunityProfileOut,
+    operation_id="getCommunityProfile",
+    summary="查看用户的故事空间",
+    responses=UNAUTHORIZED_RESPONSE,
+)
+async def get_community_profile(
+    user_id: str, user: CurrentUser, accounts: Accounts
+) -> CommunityProfileOut:
+    return await accounts.community_profile(user, user_id)
+
+
+@community_router.patch(
+    "/community/stories/{story_id}/visibility",
+    response_model=PublishedStoryOut,
+    operation_id="updateStoryVisibility",
+    summary="设置故事为公开或仅自己可见",
+    responses={**UNAUTHORIZED_RESPONSE, **VALIDATION_ERROR_RESPONSES},
+)
+async def update_story_visibility(
+    story_id: str,
+    body: UpdateStoryVisibilityRequest,
+    user: CurrentUser,
+    accounts: Accounts,
+) -> PublishedStoryOut:
+    return await accounts.set_story_visibility(user, story_id, body.visibility)
+
+
+@community_router.post(
+    "/community/users/{user_id}/block",
+    response_model=SocialActionResponse,
+    operation_id="blockCommunityUser",
+    summary="屏蔽用户",
+    responses=UNAUTHORIZED_RESPONSE,
+)
+async def block_community_user(
+    user_id: str, user: CurrentUser, accounts: Accounts
+) -> SocialActionResponse:
+    return await accounts.set_user_block(user, user_id, blocked=True)
+
+
+@community_router.delete(
+    "/community/users/{user_id}/block",
+    response_model=SocialActionResponse,
+    operation_id="unblockCommunityUser",
+    summary="取消屏蔽用户",
+    responses=UNAUTHORIZED_RESPONSE,
+)
+async def unblock_community_user(
+    user_id: str, user: CurrentUser, accounts: Accounts
+) -> SocialActionResponse:
+    return await accounts.set_user_block(user, user_id, blocked=False)
+
+
+@community_router.post(
+    "/community/stories/{story_id}/report",
+    response_model=SocialActionResponse,
+    operation_id="reportCommunityStory",
+    summary="举报社区故事",
+    responses={**UNAUTHORIZED_RESPONSE, **VALIDATION_ERROR_RESPONSES},
+)
+async def report_community_story(
+    story_id: str,
+    body: ReportStoryRequest,
+    user: CurrentUser,
+    accounts: Accounts,
+) -> SocialActionResponse:
+    return await accounts.report_story(
+        user, story_id, reason=body.reason, details=body.details
+    )
 
 
 @community_router.post(

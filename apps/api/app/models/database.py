@@ -166,6 +166,9 @@ class PublishedStoryModel(Base):
     )
     title: Mapped[str] = mapped_column(String(200))
     content: Mapped[str] = mapped_column(Text)
+    visibility: Mapped[str] = mapped_column(
+        String(20), default="public", server_default=text("'public'"), index=True
+    )
     published_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), index=True
     )
@@ -180,6 +183,81 @@ class StoryLikeModel(Base):
     user_id: Mapped[str] = mapped_column(
         ForeignKey("users.id", ondelete="CASCADE"), primary_key=True, index=True
     )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
+class StoryCommentModel(Base):
+    __tablename__ = "story_comments"
+
+    id: Mapped[str] = mapped_column(String(66), primary_key=True)
+    story_id: Mapped[str] = mapped_column(
+        ForeignKey("published_stories.id", ondelete="CASCADE"), index=True
+    )
+    user_id: Mapped[str] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    parent_comment_id: Mapped[str | None] = mapped_column(
+        ForeignKey("story_comments.id", ondelete="SET NULL"), nullable=True
+    )
+    content: Mapped[str] = mapped_column(String(500))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), index=True
+    )
+
+
+class SocialNotificationModel(Base):
+    __tablename__ = "social_notifications"
+
+    id: Mapped[str] = mapped_column(String(66), primary_key=True)
+    user_id: Mapped[str] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    actor_id: Mapped[str] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    kind: Mapped[str] = mapped_column(String(20))
+    story_id: Mapped[str] = mapped_column(
+        ForeignKey("published_stories.id", ondelete="CASCADE"), index=True
+    )
+    story_title: Mapped[str] = mapped_column(String(200))
+    preview: Mapped[str] = mapped_column(String(300), default="", server_default="")
+    comment_id: Mapped[str | None] = mapped_column(
+        ForeignKey("story_comments.id", ondelete="SET NULL"), nullable=True
+    )
+    read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), index=True
+    )
+
+
+class UserBlockModel(Base):
+    __tablename__ = "user_blocks"
+
+    user_id: Mapped[str] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    blocked_user_id: Mapped[str] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
+class StoryReportModel(Base):
+    __tablename__ = "story_reports"
+
+    id: Mapped[str] = mapped_column(String(66), primary_key=True)
+    story_id: Mapped[str] = mapped_column(
+        ForeignKey("published_stories.id", ondelete="CASCADE"), index=True
+    )
+    reporter_id: Mapped[str] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    reason: Mapped[str] = mapped_column(String(30))
+    details: Mapped[str] = mapped_column(String(300), default="", server_default="")
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )

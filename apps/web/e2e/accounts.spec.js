@@ -156,11 +156,32 @@ test('publish, read as another user, then export and delete the account', async 
   await register(reader, uniqueName('reader'), '路过的读者')
   await completeProfile(reader)
   await reader.locator('.tabbar').getByRole('button', { name: /社区/ }).click()
-  await expect(reader.locator('.feed-card', { hasText: '舞蹈作者' })).toBeVisible()
+  const communityStory = reader.locator('.feed-card', { hasText: '舞蹈作者' })
+  await expect(communityStory).toBeVisible()
+  await expect(communityStory.getByRole('button', { name: '朗读' })).toBeVisible()
+
+  // Likes are stored by the backend, remain selected after a reload, and are
+  // reflected in the author's profile rather than being a local-only counter.
+  await communityStory.getByRole('button', { name: /^点赞，当前 0 个赞$/ }).click()
+  await expect(communityStory.getByRole('button', { name: /^取消点赞，当前 1 个赞$/ })).toBeVisible()
+  await communityStory.getByRole('button', { name: '评论', exact: true }).click()
+  await communityStory.getByLabel('评论内容').fill('这个故事让我想起了年轻的时候。')
+  await communityStory.getByRole('button', { name: '发送', exact: true }).click()
+  await expect(communityStory.getByText('这个故事让我想起了年轻的时候。')).toBeVisible()
+  await reader.reload()
+  await reader.locator('.tabbar').getByRole('button', { name: /社区/ }).click()
+  await expect(reader.locator('.feed-card', { hasText: '舞蹈作者' })
+    .getByRole('button', { name: /^取消点赞，当前 1 个赞$/ })).toBeVisible()
   await readerContext.close()
 
   // The story list comes from the backend and survives a reload.
   await page.reload()
+  await page.locator('.tabbar').getByRole('button', { name: /社区/ }).click()
+  await page.getByRole('button', { name: /互动消息/ }).click()
+  await expect(page.locator('.notification-item', { hasText: '路过的读者' })).toHaveCount(2)
+  await expect(page.getByRole('button', { name: /互动消息/ })).not.toContainText(/\d/)
+  await page.locator('.tabbar').getByRole('button', { name: /^我的$/ }).click()
+  await expect(page.locator('.profile-stats')).toContainText('1获得点赞')
   await page.locator('.tabbar').getByRole('button', { name: /我的故事/ }).click()
   await expect(page.getByRole('heading', { name: '我的故事', exact: true })).toBeVisible()
   const library = page.locator('.side-card', { has: page.getByRole('heading', { name: '我的故事' }) })

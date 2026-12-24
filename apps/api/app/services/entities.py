@@ -69,7 +69,35 @@ class PublishedStory:
     author_name: str
     title: str
     content: str
+    visibility: str = "public"
     published_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+
+
+@dataclass
+class StoryComment:
+    comment_id: str
+    story_id: str
+    user_id: str
+    author_name: str
+    content: str
+    parent_comment_id: str | None = None
+    reply_to_name: str | None = None
+    created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+
+
+@dataclass
+class SocialNotification:
+    notification_id: str
+    user_id: str
+    actor_id: str
+    actor_name: str
+    kind: str
+    story_id: str
+    story_title: str
+    preview: str = ""
+    comment_id: str | None = None
+    read_at: datetime | None = None
+    created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
 
 
 @dataclass

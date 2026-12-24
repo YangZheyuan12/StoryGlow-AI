@@ -316,6 +316,102 @@ def test_story_likes_are_persisted_and_counted_for_the_author(client: TestClient
     assert unliked.json()["likes"] == 0
 
 
+def test_community_comments_replies_notifications_privacy_and_blocks(
+    client: TestClient,
+) -> None:
+    author = register(client, display_name="故事作者")
+    reader = register(client, display_name="热心读者")
+    third = register(client, display_name="另一位读者")
+    cid = story_to_draft(client, author)
+    story = client.post(
+        f"/api/v1/conversations/{cid}/publish", headers=auth(author)
+    ).json()
+    story_id = story["story_id"]
+
+    comment = client.post(
+        f"/api/v1/community/stories/{story_id}/comments",
+        headers=auth(reader),
+        json={"content": "这段经历很打动我。"},
+    )
+    assert comment.status_code == 201
+    assert comment.json()["author_name"] == "热心读者"
+
+    reply = client.post(
+        f"/api/v1/community/stories/{story_id}/comments",
+        headers=auth(author),
+        json={
+            "content": "谢谢您的鼓励！",
+            "parent_comment_id": comment.json()["comment_id"],
+        },
+    )
+    assert reply.status_code == 201
+    assert reply.json()["reply_to_name"] == "热心读者"
+
+    feed = client.get("/api/v1/community/stories", headers=auth(third)).json()["items"]
+    post = next(item for item in feed if item["story_id"] == story_id)
+    assert post["comment_count"] == 2
+    assert [item["content"] for item in post["comments"]] == [
+        "这段经历很打动我。",
+        "谢谢您的鼓励！",
+    ]
+
+    author_messages = client.get("/api/v1/me/notifications", headers=auth(author)).json()
+    assert author_messages["unread"] == 1
+    assert author_messages["items"][0]["kind"] == "comment"
+    reader_messages = client.get("/api/v1/me/notifications", headers=auth(reader)).json()
+    assert reader_messages["items"][0]["kind"] == "reply"
+    assert client.post("/api/v1/me/notifications/read", headers=auth(reader)).status_code == 200
+    assert client.get("/api/v1/me/notifications", headers=auth(reader)).json()["unread"] == 0
+
+    # Only the comment owner may delete it.
+    assert client.delete(
+        f"/api/v1/community/comments/{comment.json()['comment_id']}", headers=auth(third)
+    ).status_code == 404
+    assert client.delete(
+        f"/api/v1/community/comments/{comment.json()['comment_id']}", headers=auth(reader)
+    ).status_code == 204
+
+    private = client.patch(
+        f"/api/v1/community/stories/{story_id}/visibility",
+        headers=auth(author),
+        json={"visibility": "private"},
+    )
+    assert private.status_code == 200
+    assert private.json()["visibility"] == "private"
+    assert all(
+        item["story_id"] != story_id
+        for item in client.get("/api/v1/community/stories", headers=auth(reader)).json()["items"]
+    )
+    assert any(
+        item["story_id"] == story_id
+        for item in client.get("/api/v1/community/stories", headers=auth(author)).json()["items"]
+    )
+
+    client.patch(
+        f"/api/v1/community/stories/{story_id}/visibility",
+        headers=auth(author),
+        json={"visibility": "public"},
+    )
+    profile = client.get(
+        f"/api/v1/community/users/{story['author_id']}", headers=auth(reader)
+    ).json()
+    assert profile["display_name"] == "故事作者"
+    assert profile["story_count"] == 1
+
+    assert client.post(
+        f"/api/v1/community/stories/{story_id}/report",
+        headers=auth(reader),
+        json={"reason": "privacy", "details": "可能包含住址。"},
+    ).status_code == 200
+    assert client.post(
+        f"/api/v1/community/users/{story['author_id']}/block", headers=auth(reader)
+    ).status_code == 200
+    assert all(
+        item["story_id"] != story_id
+        for item in client.get("/api/v1/community/stories", headers=auth(reader)).json()["items"]
+    )
+
+
 def test_delete_single_story(client: TestClient) -> None:
     owner, reader = register(client), register(client)
     cid = story_to_draft(client, owner)

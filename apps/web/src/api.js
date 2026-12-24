@@ -275,6 +275,57 @@ export async function setCommunityStoryLike(storyId, liked) {
   )
 }
 
+export function addCommunityComment(storyId, content, parentCommentId = null) {
+  return accountRequest(
+    `/api/v1/community/stories/${encodeURIComponent(storyId)}/comments`,
+    'POST',
+    { content, parent_comment_id: parentCommentId },
+  )
+}
+
+export function deleteCommunityComment(commentId) {
+  return accountRequest(
+    `/api/v1/community/comments/${encodeURIComponent(commentId)}`,
+    'DELETE',
+  )
+}
+
+export function listNotifications(limit = 50) {
+  if (usingMock) return { items: [], unread: 0 }
+  return accountRequest(`/api/v1/me/notifications?limit=${limit}`)
+}
+
+export function markNotificationsRead() {
+  return accountRequest('/api/v1/me/notifications/read', 'POST')
+}
+
+export function getCommunityProfile(userId) {
+  return accountRequest(`/api/v1/community/users/${encodeURIComponent(userId)}`)
+}
+
+export function setStoryVisibility(storyId, visibility) {
+  return accountRequest(
+    `/api/v1/community/stories/${encodeURIComponent(storyId)}/visibility`,
+    'PATCH',
+    { visibility },
+  )
+}
+
+export function setCommunityUserBlock(userId, blocked) {
+  return accountRequest(
+    `/api/v1/community/users/${encodeURIComponent(userId)}/block`,
+    blocked ? 'POST' : 'DELETE',
+  )
+}
+
+export function reportCommunityStory(storyId, reason, details = '') {
+  return accountRequest(
+    `/api/v1/community/stories/${encodeURIComponent(storyId)}/report`,
+    'POST',
+    { reason, details },
+  )
+}
+
 export async function publishStory(conversationId) {
   return accountRequest(
     `/api/v1/conversations/${encodeURIComponent(conversationId)}/publish`,

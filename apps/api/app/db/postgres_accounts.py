@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 
 from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import insert
@@ -10,11 +10,15 @@ from app.models import (
     MaterialFavoriteModel,
     PublishedStoryModel,
     SessionModel,
+    SocialNotificationModel,
+    StoryCommentModel,
     StoryLikeModel,
+    StoryReportModel,
+    UserBlockModel,
     UserModel,
 )
 from app.schemas import UserProfile
-from app.services.entities import PublishedStory, User
+from app.services.entities import PublishedStory, SocialNotification, StoryComment, User
 
 
 class PostgresAccountRepository:
@@ -104,10 +108,15 @@ class PostgresAccountRepository:
                 user_id=story.user_id,
                 title=story.title,
                 content=story.content,
+                visibility=story.visibility,
             )
             .on_conflict_do_update(
                 index_elements=["conversation_id"],
-                set_={"title": story.title, "content": story.content},
+                set_={
+                    "title": story.title,
+                    "content": story.content,
+                    "visibility": story.visibility,
+                },
             )
             .returning(PublishedStoryModel.id)
         )
@@ -187,6 +196,183 @@ class PostgresAccountRepository:
         async with self._session_factory() as session:
             return int(await session.scalar(statement) or 0)
 
+    async def set_story_visibility(
+        self, story_id: str, user_id: str, visibility: str
+    ) -> bool:
+        async with self._session_factory() as session, session.begin():
+            model = await session.scalar(
+                select(PublishedStoryModel).where(
+                    PublishedStoryModel.id == story_id,
+                    PublishedStoryModel.user_id == user_id,
+                )
+            )
+            if model is None:
+                return False
+            model.visibility = visibility
+            return True
+
+    async def create_comment(self, comment: StoryComment) -> StoryComment:
+        async with self._session_factory() as session, session.begin():
+            session.add(
+                StoryCommentModel(
+                    id=comment.comment_id,
+                    story_id=comment.story_id,
+                    user_id=comment.user_id,
+                    parent_comment_id=comment.parent_comment_id,
+                    content=comment.content,
+                )
+            )
+        stored = await self.get_comment(comment.comment_id)
+        assert stored is not None
+        return stored
+
+    async def get_comment(self, comment_id: str) -> StoryComment | None:
+        comments = await self._query_comments(StoryCommentModel.id == comment_id)
+        return comments[0] if comments else None
+
+    async def list_comments(self, story_ids: list[str]) -> list[StoryComment]:
+        if not story_ids:
+            return []
+        return await self._query_comments(StoryCommentModel.story_id.in_(story_ids))
+
+    async def delete_comment(
+        self, comment_id: str, user_id: str, is_admin: bool
+    ) -> bool:
+        conditions = [StoryCommentModel.id == comment_id]
+        if not is_admin:
+            conditions.append(StoryCommentModel.user_id == user_id)
+        async with self._session_factory() as session, session.begin():
+            result = await session.execute(delete(StoryCommentModel).where(*conditions))
+            return bool(result.rowcount)
+
+    async def create_notification(self, notification: SocialNotification) -> None:
+        async with self._session_factory() as session, session.begin():
+            session.add(
+                SocialNotificationModel(
+                    id=notification.notification_id,
+                    user_id=notification.user_id,
+                    actor_id=notification.actor_id,
+                    kind=notification.kind,
+                    story_id=notification.story_id,
+                    story_title=notification.story_title,
+                    preview=notification.preview,
+                    comment_id=notification.comment_id,
+                )
+            )
+
+    async def list_notifications(
+        self, user_id: str, limit: int
+    ) -> list[SocialNotification]:
+        statement = (
+            select(SocialNotificationModel, UserModel.display_name)
+            .join(UserModel, UserModel.id == SocialNotificationModel.actor_id)
+            .where(SocialNotificationModel.user_id == user_id)
+            .order_by(SocialNotificationModel.created_at.desc())
+            .limit(limit)
+        )
+        async with self._session_factory() as session:
+            rows = (await session.execute(statement)).all()
+        return [
+            SocialNotification(
+                notification_id=model.id,
+                user_id=model.user_id,
+                actor_id=model.actor_id,
+                actor_name=actor_name,
+                kind=model.kind,
+                story_id=model.story_id,
+                story_title=model.story_title,
+                preview=model.preview,
+                comment_id=model.comment_id,
+                read_at=model.read_at,
+                created_at=model.created_at,
+            )
+            for model, actor_name in rows
+        ]
+
+    async def mark_notifications_read(self, user_id: str) -> None:
+        async with self._session_factory() as session, session.begin():
+            items = await session.scalars(
+                select(SocialNotificationModel).where(
+                    SocialNotificationModel.user_id == user_id,
+                    SocialNotificationModel.read_at.is_(None),
+                )
+            )
+            now = datetime.now(UTC)
+            for item in items:
+                item.read_at = now
+
+    async def set_user_block(
+        self, user_id: str, blocked_user_id: str, blocked: bool
+    ) -> None:
+        async with self._session_factory() as session, session.begin():
+            if blocked:
+                await session.execute(
+                    insert(UserBlockModel)
+                    .values(user_id=user_id, blocked_user_id=blocked_user_id)
+                    .on_conflict_do_nothing(index_elements=["user_id", "blocked_user_id"])
+                )
+            else:
+                await session.execute(
+                    delete(UserBlockModel).where(
+                        UserBlockModel.user_id == user_id,
+                        UserBlockModel.blocked_user_id == blocked_user_id,
+                    )
+                )
+
+    async def blocked_user_ids(self, user_id: str) -> set[str]:
+        async with self._session_factory() as session:
+            rows = (
+                await session.execute(
+                    select(UserBlockModel.user_id, UserBlockModel.blocked_user_id).where(
+                        (UserBlockModel.user_id == user_id)
+                        | (UserBlockModel.blocked_user_id == user_id)
+                    )
+                )
+            ).all()
+            return {
+                blocked if owner == user_id else owner for owner, blocked in rows
+            }
+
+    async def is_blocked_between(self, first_user_id: str, second_user_id: str) -> bool:
+        async with self._session_factory() as session:
+            pair = await session.scalar(
+                select(UserBlockModel.user_id).where(
+                    (
+                        (UserBlockModel.user_id == first_user_id)
+                        & (UserBlockModel.blocked_user_id == second_user_id)
+                    )
+                    | (
+                        (UserBlockModel.user_id == second_user_id)
+                        & (UserBlockModel.blocked_user_id == first_user_id)
+                    )
+                )
+            )
+            return pair is not None
+
+    async def report_story(
+        self,
+        report_id: str,
+        story_id: str,
+        reporter_id: str,
+        reason: str,
+        details: str,
+    ) -> None:
+        async with self._session_factory() as session, session.begin():
+            await session.execute(
+                insert(StoryReportModel)
+                .values(
+                    id=report_id,
+                    story_id=story_id,
+                    reporter_id=reporter_id,
+                    reason=reason,
+                    details=details,
+                )
+                .on_conflict_do_update(
+                    constraint="uq_story_reports_reporter",
+                    set_={"reason": reason, "details": details},
+                )
+            )
+
     async def material_favorite_ids(self, user_id: str) -> set[str]:
         async with self._session_factory() as session:
             result = await session.scalars(
@@ -241,9 +427,41 @@ class PostgresAccountRepository:
                 author_name=author_name,
                 title=model.title,
                 content=model.content,
+                visibility=model.visibility,
                 published_at=model.published_at,
             )
             for model, author_name in rows
+        ]
+
+    async def _query_comments(self, condition: object) -> list[StoryComment]:
+        parent_user = UserModel.__table__.alias("parent_user")
+        parent_comment = StoryCommentModel.__table__.alias("parent_comment")
+        statement = (
+            select(
+                StoryCommentModel,
+                UserModel.display_name,
+                parent_user.c.display_name.label("reply_to_name"),
+            )
+            .join(UserModel, UserModel.id == StoryCommentModel.user_id)
+            .outerjoin(parent_comment, parent_comment.c.id == StoryCommentModel.parent_comment_id)
+            .outerjoin(parent_user, parent_user.c.id == parent_comment.c.user_id)
+            .where(condition)
+            .order_by(StoryCommentModel.created_at, StoryCommentModel.id)
+        )
+        async with self._session_factory() as session:
+            rows = (await session.execute(statement)).all()
+        return [
+            StoryComment(
+                comment_id=model.id,
+                story_id=model.story_id,
+                user_id=model.user_id,
+                author_name=author_name,
+                content=model.content,
+                parent_comment_id=model.parent_comment_id,
+                reply_to_name=reply_to_name,
+                created_at=model.created_at,
+            )
+            for model, author_name, reply_to_name in rows
         ]
 
     @staticmethod

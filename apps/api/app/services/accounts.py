@@ -15,16 +15,27 @@ from app.schemas.account import (
     AccountExport,
     AuthResponse,
     CommunityListResponse,
+    CommunityProfileOut,
     ConversationExport,
     ConversationListResponse,
     ConversationSummary,
+    NotificationListResponse,
     ProfileOverview,
     ProfileStats,
     PublishedStoryOut,
+    SocialActionResponse,
+    SocialNotificationOut,
+    StoryCommentOut,
     StoryLikeResponse,
     UserOut,
 )
-from app.services.entities import Conversation, PublishedStory, User
+from app.services.entities import (
+    Conversation,
+    PublishedStory,
+    SocialNotification,
+    StoryComment,
+    User,
+)
 from app.services.errors import DomainError
 from app.services.model_runs import InMemoryModelRunRepository
 from app.services.repositories import ConversationRepository
@@ -112,6 +123,32 @@ class AccountRepository(Protocol):
 
     async def likes_received(self, user_id: str) -> int: ...
 
+    async def set_story_visibility(self, story_id: str, user_id: str, visibility: str) -> bool: ...
+
+    async def create_comment(self, comment: StoryComment) -> StoryComment: ...
+
+    async def get_comment(self, comment_id: str) -> StoryComment | None: ...
+
+    async def list_comments(self, story_ids: list[str]) -> list[StoryComment]: ...
+
+    async def delete_comment(self, comment_id: str, user_id: str, is_admin: bool) -> bool: ...
+
+    async def create_notification(self, notification: SocialNotification) -> None: ...
+
+    async def list_notifications(self, user_id: str, limit: int) -> list[SocialNotification]: ...
+
+    async def mark_notifications_read(self, user_id: str) -> None: ...
+
+    async def set_user_block(self, user_id: str, blocked_user_id: str, blocked: bool) -> None: ...
+
+    async def blocked_user_ids(self, user_id: str) -> set[str]: ...
+
+    async def is_blocked_between(self, first_user_id: str, second_user_id: str) -> bool: ...
+
+    async def report_story(
+        self, report_id: str, story_id: str, reporter_id: str, reason: str, details: str
+    ) -> None: ...
+
     async def material_favorite_ids(self, user_id: str) -> set[str]: ...
 
     async def set_material_favorite(
@@ -125,6 +162,10 @@ class InMemoryAccountRepository:
         self._sessions: dict[str, tuple[str, datetime]] = {}
         self._stories: dict[str, PublishedStory] = {}  # keyed by conversation_id
         self._story_likes: dict[str, set[str]] = {}
+        self._comments: dict[str, StoryComment] = {}
+        self._notifications: dict[str, SocialNotification] = {}
+        self._blocks: set[tuple[str, str]] = set()
+        self._reports: dict[tuple[str, str], tuple[str, str, str]] = {}
         self._material_favorites: dict[str, set[str]] = {}
         self._lock = asyncio.Lock()
 
@@ -166,6 +207,20 @@ class InMemoryAccountRepository:
                 if any(story.story_id == story_id for story in self._stories.values())
             }
             self._material_favorites.pop(user_id, None)
+            self._comments = {
+                key: value for key, value in self._comments.items() if value.user_id != user_id
+            }
+            self._notifications = {
+                key: value
+                for key, value in self._notifications.items()
+                if value.user_id != user_id and value.actor_id != user_id
+            }
+            self._blocks = {
+                pair for pair in self._blocks if user_id not in pair
+            }
+            self._reports = {
+                key: value for key, value in self._reports.items() if key[1] != user_id
+            }
 
     async def create_session(self, user_id: str, token_hash: str, expires_at: datetime) -> None:
         async with self._lock:
@@ -195,6 +250,16 @@ class InMemoryAccountRepository:
             story = self._stories.get(conversation_id)
             if story is not None and story.user_id == user_id:
                 self._story_likes.pop(story.story_id, None)
+                self._comments = {
+                    key: value
+                    for key, value in self._comments.items()
+                    if value.story_id != story.story_id
+                }
+                self._notifications = {
+                    key: value
+                    for key, value in self._notifications.items()
+                    if value.story_id != story.story_id
+                }
                 del self._stories[conversation_id]
 
     async def list_stories(self, limit: int, offset: int) -> list[PublishedStory]:
@@ -243,6 +308,102 @@ class InMemoryAccountRepository:
             }
             return sum(len(self._story_likes.get(story_id, set())) for story_id in story_ids)
 
+    async def set_story_visibility(
+        self, story_id: str, user_id: str, visibility: str
+    ) -> bool:
+        async with self._lock:
+            story = next(
+                (item for item in self._stories.values() if item.story_id == story_id), None
+            )
+            if story is None or story.user_id != user_id:
+                return False
+            story.visibility = visibility
+            return True
+
+    async def create_comment(self, comment: StoryComment) -> StoryComment:
+        async with self._lock:
+            self._comments[comment.comment_id] = deepcopy(comment)
+            return self._with_comment_author(comment)
+
+    async def get_comment(self, comment_id: str) -> StoryComment | None:
+        async with self._lock:
+            comment = self._comments.get(comment_id)
+            return self._with_comment_author(comment) if comment else None
+
+    async def list_comments(self, story_ids: list[str]) -> list[StoryComment]:
+        async with self._lock:
+            comments = [item for item in self._comments.values() if item.story_id in story_ids]
+            comments.sort(key=lambda item: item.created_at)
+            return [self._with_comment_author(item) for item in comments]
+
+    async def delete_comment(
+        self, comment_id: str, user_id: str, is_admin: bool
+    ) -> bool:
+        async with self._lock:
+            comment = self._comments.get(comment_id)
+            if comment is None or (comment.user_id != user_id and not is_admin):
+                return False
+            del self._comments[comment_id]
+            for item in self._comments.values():
+                if item.parent_comment_id == comment_id:
+                    item.parent_comment_id = None
+                    item.reply_to_name = None
+            return True
+
+    async def create_notification(self, notification: SocialNotification) -> None:
+        async with self._lock:
+            self._notifications[notification.notification_id] = deepcopy(notification)
+
+    async def list_notifications(
+        self, user_id: str, limit: int
+    ) -> list[SocialNotification]:
+        async with self._lock:
+            items = [item for item in self._notifications.values() if item.user_id == user_id]
+            items.sort(key=lambda item: item.created_at, reverse=True)
+            return deepcopy(items[:limit])
+
+    async def mark_notifications_read(self, user_id: str) -> None:
+        async with self._lock:
+            now = datetime.now(UTC)
+            for item in self._notifications.values():
+                if item.user_id == user_id and item.read_at is None:
+                    item.read_at = now
+
+    async def set_user_block(
+        self, user_id: str, blocked_user_id: str, blocked: bool
+    ) -> None:
+        async with self._lock:
+            pair = (user_id, blocked_user_id)
+            if blocked:
+                self._blocks.add(pair)
+            else:
+                self._blocks.discard(pair)
+
+    async def blocked_user_ids(self, user_id: str) -> set[str]:
+        async with self._lock:
+            return {
+                blocked if owner == user_id else owner
+                for owner, blocked in self._blocks
+                if owner == user_id or blocked == user_id
+            }
+
+    async def is_blocked_between(self, first_user_id: str, second_user_id: str) -> bool:
+        async with self._lock:
+            return (first_user_id, second_user_id) in self._blocks or (
+                second_user_id, first_user_id
+            ) in self._blocks
+
+    async def report_story(
+        self,
+        report_id: str,
+        story_id: str,
+        reporter_id: str,
+        reason: str,
+        details: str,
+    ) -> None:
+        async with self._lock:
+            self._reports[(story_id, reporter_id)] = (report_id, reason, details)
+
     async def material_favorite_ids(self, user_id: str) -> set[str]:
         async with self._lock:
             return set(self._material_favorites.get(user_id, set()))
@@ -262,6 +423,17 @@ class InMemoryAccountRepository:
         author = self._users.get(story.user_id)
         if author is not None:
             copy.author_name = author.display_name
+        return copy
+
+    def _with_comment_author(self, comment: StoryComment) -> StoryComment:
+        copy = deepcopy(comment)
+        author = self._users.get(comment.user_id)
+        if author is not None:
+            copy.author_name = author.display_name
+        if comment.parent_comment_id:
+            parent = self._comments.get(comment.parent_comment_id)
+            parent_author = self._users.get(parent.user_id) if parent else None
+            copy.reply_to_name = parent_author.display_name if parent_author else None
         return copy
 
 
@@ -508,11 +680,23 @@ class AccountService:
         await self._accounts.delete_story(conversation_id, user.user_id)
 
     async def community(self, viewer: User, *, limit: int, offset: int) -> CommunityListResponse:
-        stories = await self._accounts.list_stories(limit + 1, offset)
-        visible = stories[:limit]
+        # Fetch a wider window because privacy and blocks are applied per viewer.
+        stories = await self._accounts.list_stories((limit + 1) * 3, offset)
+        blocked = await self._accounts.blocked_user_ids(viewer.user_id)
+        visible = [
+            story
+            for story in stories
+            if story.user_id not in blocked
+            and (story.visibility == "public" or story.user_id == viewer.user_id)
+        ][:limit]
         story_ids = [story.story_id for story in visible]
         like_counts = await self._accounts.story_like_counts(story_ids)
         liked = await self._accounts.liked_story_ids(viewer.user_id)
+        comments = await self._accounts.list_comments(story_ids)
+        comments_by_story: dict[str, list[StoryComment]] = {story_id: [] for story_id in story_ids}
+        for comment in comments:
+            if comment.user_id not in blocked:
+                comments_by_story.setdefault(comment.story_id, []).append(comment)
         return CommunityListResponse(
             items=[
                 self._story_out(
@@ -520,10 +704,11 @@ class AccountService:
                     viewer_id=viewer.user_id,
                     likes=like_counts.get(story.story_id, 0),
                     liked=story.story_id in liked,
+                    comments=comments_by_story.get(story.story_id, []),
                 )
                 for story in visible
             ],
-            next_offset=offset + limit if len(stories) > limit else None,
+            next_offset=offset + len(stories) if len(stories) > limit else None,
         )
 
     async def set_story_like(
@@ -542,9 +727,234 @@ class AccountService:
                 message="不能给自己的故事点赞。",
                 status_code=409,
             )
+        if story.visibility != "public" or await self._accounts.is_blocked_between(
+            viewer.user_id, story.user_id
+        ):
+            raise DomainError(
+                code=ErrorCode.ACTION_NOT_ALLOWED,
+                message="这篇故事当前不能互动。",
+                status_code=403,
+            )
+        already_liked = story_id in await self._accounts.liked_story_ids(viewer.user_id)
         await self._accounts.set_story_like(story_id, viewer.user_id, liked)
+        if liked and not already_liked:
+            await self._notify(
+                user_id=story.user_id,
+                actor=viewer,
+                kind="like",
+                story=story,
+            )
         counts = await self._accounts.story_like_counts([story_id])
         return StoryLikeResponse(story_id=story_id, likes=counts.get(story_id, 0), liked=liked)
+
+    async def add_comment(
+        self,
+        viewer: User,
+        story_id: str,
+        *,
+        content: str,
+        parent_comment_id: str | None,
+    ) -> StoryCommentOut:
+        story = await self._accounts.get_story(story_id)
+        if story is None or (
+            story.visibility != "public" and story.user_id != viewer.user_id
+        ):
+            raise DomainError(
+                code=ErrorCode.ACTION_NOT_ALLOWED,
+                message="这篇故事已不存在或暂时不能评论。",
+                status_code=404,
+            )
+        if await self._accounts.is_blocked_between(viewer.user_id, story.user_id):
+            raise DomainError(
+                code=ErrorCode.ACTION_NOT_ALLOWED,
+                message="暂时不能与这位用户互动。",
+                status_code=403,
+            )
+        parent = None
+        if parent_comment_id:
+            parent = await self._accounts.get_comment(parent_comment_id)
+            if parent is None or parent.story_id != story_id:
+                raise DomainError(
+                    code=ErrorCode.ACTION_NOT_ALLOWED,
+                    message="要回复的评论已不存在。",
+                    status_code=404,
+                )
+            if await self._accounts.is_blocked_between(viewer.user_id, parent.user_id):
+                raise DomainError(
+                    code=ErrorCode.ACTION_NOT_ALLOWED,
+                    message="暂时不能回复这位用户。",
+                    status_code=403,
+                )
+        comment = await self._accounts.create_comment(
+            StoryComment(
+                comment_id=f"sc_{uuid4().hex}",
+                story_id=story_id,
+                user_id=viewer.user_id,
+                author_name=viewer.display_name,
+                content=content,
+                parent_comment_id=parent_comment_id,
+                reply_to_name=parent.author_name if parent else None,
+            )
+        )
+        recipient = parent.user_id if parent and parent.user_id != viewer.user_id else story.user_id
+        if recipient != viewer.user_id:
+            await self._notify(
+                user_id=recipient,
+                actor=viewer,
+                kind="reply" if parent else "comment",
+                story=story,
+                preview=content,
+                comment_id=comment.comment_id,
+            )
+        return self._comment_out(comment, viewer.user_id)
+
+    async def delete_comment(self, viewer: User, comment_id: str) -> None:
+        if not await self._accounts.delete_comment(comment_id, viewer.user_id, viewer.is_admin):
+            raise DomainError(
+                code=ErrorCode.ACTION_NOT_ALLOWED,
+                message="评论不存在，或您无权删除。",
+                status_code=404,
+            )
+
+    async def notifications(self, viewer: User, *, limit: int) -> NotificationListResponse:
+        blocked = await self._accounts.blocked_user_ids(viewer.user_id)
+        items = [
+            item
+            for item in await self._accounts.list_notifications(viewer.user_id, limit)
+            if item.actor_id not in blocked
+        ]
+        return NotificationListResponse(
+            items=[
+                SocialNotificationOut(
+                    notification_id=item.notification_id,
+                    kind=item.kind,
+                    actor_id=item.actor_id,
+                    actor_name=item.actor_name,
+                    story_id=item.story_id,
+                    story_title=item.story_title,
+                    preview=item.preview,
+                    comment_id=item.comment_id,
+                    read=item.read_at is not None,
+                    created_at=item.created_at,
+                )
+                for item in items
+            ],
+            unread=sum(item.read_at is None for item in items),
+        )
+
+    async def mark_notifications_read(self, viewer: User) -> SocialActionResponse:
+        await self._accounts.mark_notifications_read(viewer.user_id)
+        return SocialActionResponse()
+
+    async def community_profile(
+        self, viewer: User, user_id: str
+    ) -> CommunityProfileOut:
+        target = await self._accounts.get_user(user_id)
+        if target is None or await self._accounts.is_blocked_between(viewer.user_id, user_id):
+            raise DomainError(
+                code=ErrorCode.ACTION_NOT_ALLOWED,
+                message="没有找到这个个人空间。",
+                status_code=404,
+            )
+        stories = [
+            story
+            for story in await self._accounts.list_stories_for_user(user_id)
+            if story.visibility == "public" or viewer.user_id == user_id
+        ]
+        ids = [story.story_id for story in stories]
+        counts = await self._accounts.story_like_counts(ids)
+        liked = await self._accounts.liked_story_ids(viewer.user_id)
+        comments = await self._accounts.list_comments(ids)
+        grouped: dict[str, list[StoryComment]] = {story_id: [] for story_id in ids}
+        for comment in comments:
+            grouped.setdefault(comment.story_id, []).append(comment)
+        return CommunityProfileOut(
+            user_id=target.user_id,
+            display_name=target.display_name,
+            profile=target.profile,
+            story_count=len(stories),
+            likes_received=sum(counts.values()),
+            stories=[
+                self._story_out(
+                    story,
+                    viewer_id=viewer.user_id,
+                    likes=counts.get(story.story_id, 0),
+                    liked=story.story_id in liked,
+                    comments=grouped.get(story.story_id, []),
+                )
+                for story in stories
+            ],
+        )
+
+    async def set_story_visibility(
+        self, viewer: User, story_id: str, visibility: str
+    ) -> PublishedStoryOut:
+        if not await self._accounts.set_story_visibility(story_id, viewer.user_id, visibility):
+            raise DomainError(
+                code=ErrorCode.ACTION_NOT_ALLOWED,
+                message="没有找到这篇故事，或您无权修改。",
+                status_code=404,
+            )
+        story = await self._accounts.get_story(story_id)
+        assert story is not None
+        return self._story_out(story, viewer_id=viewer.user_id)
+
+    async def set_user_block(
+        self, viewer: User, user_id: str, *, blocked: bool
+    ) -> SocialActionResponse:
+        if user_id == viewer.user_id:
+            raise DomainError(
+                code=ErrorCode.ACTION_NOT_ALLOWED,
+                message="不能屏蔽自己。",
+                status_code=409,
+            )
+        if await self._accounts.get_user(user_id) is None:
+            raise DomainError(
+                code=ErrorCode.ACTION_NOT_ALLOWED,
+                message="没有找到这位用户。",
+                status_code=404,
+            )
+        await self._accounts.set_user_block(viewer.user_id, user_id, blocked)
+        return SocialActionResponse()
+
+    async def report_story(
+        self, viewer: User, story_id: str, *, reason: str, details: str
+    ) -> SocialActionResponse:
+        story = await self._accounts.get_story(story_id)
+        if story is None or story.user_id == viewer.user_id:
+            raise DomainError(
+                code=ErrorCode.ACTION_NOT_ALLOWED,
+                message="不能举报这篇故事。",
+                status_code=409,
+            )
+        await self._accounts.report_story(
+            f"sr_{uuid4().hex}", story_id, viewer.user_id, reason, details
+        )
+        return SocialActionResponse()
+
+    async def _notify(
+        self,
+        *,
+        user_id: str,
+        actor: User,
+        kind: str,
+        story: PublishedStory,
+        preview: str = "",
+        comment_id: str | None = None,
+    ) -> None:
+        await self._accounts.create_notification(
+            SocialNotification(
+                notification_id=f"sn_{uuid4().hex}",
+                user_id=user_id,
+                actor_id=actor.user_id,
+                actor_name=actor.display_name,
+                kind=kind,
+                story_id=story.story_id,
+                story_title=story.title,
+                preview=preview[:300],
+                comment_id=comment_id,
+            )
+        )
 
     async def set_material_favorite(
         self, user: User, material_id: str, *, favorite: bool
@@ -554,11 +964,17 @@ class AccountService:
 
     @staticmethod
     def _story_out(
-        story: PublishedStory, *, viewer_id: str, likes: int = 0, liked: bool = False
+        story: PublishedStory,
+        *,
+        viewer_id: str,
+        likes: int = 0,
+        liked: bool = False,
+        comments: list[StoryComment] | None = None,
     ) -> PublishedStoryOut:
         mine = story.user_id == viewer_id
         return PublishedStoryOut(
             story_id=story.story_id,
+            author_id=story.user_id,
             title=story.title,
             content=story.content,
             author_name=story.author_name,
@@ -567,6 +983,23 @@ class AccountService:
             conversation_id=story.conversation_id if mine else None,
             likes=likes,
             liked=liked,
+            visibility=story.visibility,
+            comment_count=len(comments or []),
+            comments=[AccountService._comment_out(item, viewer_id) for item in comments or []],
+        )
+
+    @staticmethod
+    def _comment_out(comment: StoryComment, viewer_id: str) -> StoryCommentOut:
+        return StoryCommentOut(
+            comment_id=comment.comment_id,
+            story_id=comment.story_id,
+            author_id=comment.user_id,
+            author_name=comment.author_name,
+            content=comment.content,
+            parent_comment_id=comment.parent_comment_id,
+            reply_to_name=comment.reply_to_name,
+            mine=comment.user_id == viewer_id,
+            created_at=comment.created_at,
         )
 
     # export and deletion -------------------------------------------------------------

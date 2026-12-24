@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 from datetime import datetime
+from typing import Literal
 
 from pydantic import Field, field_validator
 
@@ -111,8 +112,34 @@ class ProfileOverview(ContractModel):
     favorite_material_ids: list[str] = Field(default_factory=list)
 
 
+class StoryCommentOut(ContractModel):
+    comment_id: str
+    story_id: str
+    author_id: str
+    author_name: str
+    content: str
+    parent_comment_id: str | None = None
+    reply_to_name: str | None = None
+    mine: bool = False
+    created_at: datetime
+
+
+class CreateCommentRequest(ContractModel):
+    content: str = Field(min_length=1, max_length=500)
+    parent_comment_id: str | None = Field(default=None, max_length=66)
+
+    @field_validator("content")
+    @classmethod
+    def clean_content(cls, value: str) -> str:
+        content = value.strip()
+        if not content:
+            raise ValueError("评论不能为空")
+        return content
+
+
 class PublishedStoryOut(ContractModel):
     story_id: str
+    author_id: str
     title: str
     content: str
     author_name: str
@@ -121,6 +148,10 @@ class PublishedStoryOut(ContractModel):
     conversation_id: str | None = None
     likes: int = 0
     liked: bool = False
+    visibility: Literal["public", "private"] = "public"
+    comment_count: int = 0
+    comments: list[StoryCommentOut] = Field(default_factory=list)
+    image_urls: list[str] = Field(default_factory=list)
 
 
 class StoryLikeResponse(ContractModel):
@@ -132,6 +163,46 @@ class StoryLikeResponse(ContractModel):
 class CommunityListResponse(ContractModel):
     items: list[PublishedStoryOut]
     next_offset: int | None = None
+
+
+class UpdateStoryVisibilityRequest(ContractModel):
+    visibility: Literal["public", "private"]
+
+
+class CommunityProfileOut(ContractModel):
+    user_id: str
+    display_name: str
+    profile: UserProfile | None = None
+    story_count: int = 0
+    likes_received: int = 0
+    stories: list[PublishedStoryOut] = Field(default_factory=list)
+
+
+class SocialNotificationOut(ContractModel):
+    notification_id: str
+    kind: Literal["like", "comment", "reply"]
+    actor_id: str
+    actor_name: str
+    story_id: str
+    story_title: str
+    preview: str = ""
+    comment_id: str | None = None
+    read: bool = False
+    created_at: datetime
+
+
+class NotificationListResponse(ContractModel):
+    items: list[SocialNotificationOut]
+    unread: int = 0
+
+
+class ReportStoryRequest(ContractModel):
+    reason: Literal["privacy", "abuse", "false_information", "other"]
+    details: str = Field(default="", max_length=300)
+
+
+class SocialActionResponse(ContractModel):
+    ok: bool = True
 
 
 class ConversationExport(ContractModel):
