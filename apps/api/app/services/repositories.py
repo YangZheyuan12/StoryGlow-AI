@@ -32,6 +32,8 @@ class ConversationRepository(Protocol):
 
     async def list_for_user(self, user_id: str) -> list[Conversation]: ...
 
+    async def delete_owned(self, conversation_id: str, user_id: str) -> bool: ...
+
     async def delete_for_user(self, user_id: str) -> None: ...
 
 
@@ -87,6 +89,16 @@ class InMemoryConversationRepository:
             owned = [item for item in self._items.values() if item.user_id == user_id]
             owned.sort(key=lambda item: item.updated_at or datetime.min.replace(tzinfo=UTC))
             return [deepcopy(item) for item in reversed(owned)]
+
+    async def delete_owned(self, conversation_id: str, user_id: str) -> bool:
+        async with self._lock:
+            item = self._items.get(conversation_id)
+            if item is None or item.user_id != user_id:
+                return False
+            del self._items[conversation_id]
+            self._creation_requests.pop(item.creation_request_id, None)
+            self._interactions.pop(conversation_id, None)
+            return True
 
     async def delete_for_user(self, user_id: str) -> None:
         async with self._lock:

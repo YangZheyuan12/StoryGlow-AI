@@ -22,6 +22,9 @@ async function completeProfile(page) {
   await page.getByLabel('60–69 岁').check()
   await page.getByLabel('女', { exact: true }).check()
   await page.getByRole('button', { name: '开始讲故事' }).click()
+  await expect(page.locator('#answerInput')).toHaveCount(0)
+  await page.getByRole('button', { name: /直接聊聊/ }).click()
+  await expect(page.locator('#answerInput')).toBeVisible()
 }
 
 async function writeAndPublish(page) {
@@ -70,7 +73,7 @@ test('profile uses the registered nickname and persists edited nickname, occupat
   await register(page, username, '初始昵称')
   await completeProfile(page)
 
-  await page.locator('.tabbar').getByRole('button', { name: /我的/ }).click()
+  await page.locator('.tabbar').getByRole('button', { name: /^我的$/ }).click()
   await expect(page.getByRole('heading', { name: '您好，初始昵称' })).toBeVisible()
   await expect(page.locator('.profile-top')).toContainText('初始昵称')
 
@@ -84,7 +87,7 @@ test('profile uses the registered nickname and persists edited nickname, occupat
   await expect(page.locator('.profile-top')).toContainText('退休教师 · 杭州')
 
   await page.reload()
-  await page.locator('.tabbar').getByRole('button', { name: /我的/ }).click()
+  await page.locator('.tabbar').getByRole('button', { name: /^我的$/ }).click()
   await expect(page.getByRole('heading', { name: '您好，新的昵称' })).toBeVisible()
   await expect(page.locator('.profile-top')).toContainText('退休教师 · 杭州')
 })
@@ -93,7 +96,7 @@ test('configure multiple models, select one for a story, and show usage records'
   await register(page, uniqueName('models'), '模型测试')
   await completeProfile(page)
 
-  await page.locator('.tabbar').getByRole('button', { name: /我的/ }).click()
+  await page.locator('.tabbar').getByRole('button', { name: /^我的$/ }).click()
   await expect(page.getByTestId('model-settings')).toBeVisible()
   await page.getByRole('button', { name: '添加模型' }).click()
   const form = page.getByTestId('model-form')
@@ -133,7 +136,7 @@ test('configure multiple models, select one for a story, and show usage records'
 
   await page.reload()
   await expect(page.getByTestId('story-model-picker').getByLabel('本故事使用模型')).toHaveValue(/mc_/)
-  await page.locator('.tabbar').getByRole('button', { name: /我的/ }).click()
+  await page.locator('.tabbar').getByRole('button', { name: /^我的$/ }).click()
   await expect(page.getByTestId('model-settings')).toContainText('账号累计')
   await expect(page.getByTestId('model-settings')).toContainText('还没有自定义模型调用记录')
 })
@@ -158,13 +161,13 @@ test('publish, read as another user, then export and delete the account', async 
 
   // The story list comes from the backend and survives a reload.
   await page.reload()
-  await page.locator('.tabbar').getByRole('button', { name: /素材/ }).click()
-  await expect(page.getByText('我的故事', { exact: true })).toBeVisible()
+  await page.locator('.tabbar').getByRole('button', { name: /我的故事/ }).click()
+  await expect(page.getByRole('heading', { name: '我的故事', exact: true })).toBeVisible()
   const library = page.locator('.side-card', { has: page.getByRole('heading', { name: '我的故事' }) })
   await expect(library.locator('.badge-mint', { hasText: '已发布' })).toBeVisible()
 
   // Export downloads JSON with the story and without secrets.
-  await page.locator('.tabbar').getByRole('button', { name: /我的/ }).click()
+  await page.locator('.tabbar').getByRole('button', { name: /^我的$/ }).click()
   const [download] = await Promise.all([
     page.waitForEvent('download'),
     page.getByTestId('export-data').click(),
@@ -207,8 +210,9 @@ test('a device gets one free draft; a second story is blocked with a clear messa
   // Start a second story on the same device and try to generate its draft.
   await page.getByRole('button', { name: '满意，保存故事' }).click()
   await page.getByRole('button', { name: '讲一个新故事' }).click()
-  await expect(page.getByRole('heading', { name: '是否保存当前对话及故事？' })).toBeVisible()
-  await page.getByRole('button', { name: '保存到草稿并新建' }).click()
+  await expect(page.locator('#answerInput')).toHaveCount(0)
+  await page.getByRole('button', { name: /直接聊聊/ }).click()
+  await expect(page.locator('#answerInput')).toBeVisible()
   await page.locator('#answerInput').fill('第二个故事：我在阳台种了青菜。')
   await page.getByRole('button', { name: '发送', exact: true }).click()
   await page.getByRole('button', { name: '整理故事' }).click()
@@ -245,9 +249,33 @@ test('continuous conversation after card and draft', async ({ page }) => {
   await click('整理故事')
   await expect(page.locator('.story-field textarea').first()).toHaveValue(/红伞/)
   await expect(page.locator('.past-story')).toHaveCount(1)
-  await expect(page.getByText('满意，保存故事')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: '满意，保存故事' })).toHaveCount(0)
   await click('写故事')
   await expect(page.locator('.story-reading')).toContainText(/小雨.*红伞/)
   await click('满意，保存故事')
-  await expect(page.getByText('这篇故事已经收好啦')).toBeVisible()
+  await expect(page.locator('.saved-body')).toContainText(/小雨.*红伞/)
+  await click('返回我的故事')
+  await click('查看全文')
+  await expect(page.locator('.saved-body')).toContainText(/小雨.*红伞/)
+})
+
+test('delete a single story after confirmation', async ({ page }) => {
+  await register(page, uniqueName('delete'), '删除测试')
+  await completeProfile(page)
+  const click = name => page.getByRole('button', { name, exact: true }).click()
+  await writeAndPublish(page)
+  await click('我的故事')
+  await click('删除')
+  await expect(page.getByRole('dialog')).toContainText('社区移除')
+  await click('取消')
+  await expect(page.locator('.recent-row')).toHaveCount(1)
+  await click('删除')
+  await click('确认删除')
+  await expect(page.getByText('故事已删除。')).toBeVisible()
+  await expect(page.locator('.recent-row')).toHaveCount(0)
+  await click('讲故事')
+  await expect(page.getByRole('button', { name: /直接聊聊/ })).toBeVisible()
+  await page.reload()
+  await click('我的故事')
+  await expect(page.getByText(/还没有故事/)).toBeVisible()
 })

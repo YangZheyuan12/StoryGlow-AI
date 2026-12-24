@@ -24,6 +24,7 @@ class Settings(BaseSettings):
     model_config_encryption_key: str = ""
     # Enabled after the Dify workflows have been updated to call the internal proxy.
     model_proxy_enabled: bool = False
+    model_provider_urls: str = "https://api.deepseek.com,https://api.deepseek.com/v1,https://api.openai.com/v1"
     model_proxy_signing_key: str = ""
     model_proxy_token_ttl_seconds: int = Field(default=600, ge=60, le=3600)
     # Free draft generations per device and per account; 0 disables the limit.

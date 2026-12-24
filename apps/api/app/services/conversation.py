@@ -801,6 +801,12 @@ class ConversationService:
         try:
             return await operation
         except AgentGatewayError as exc:
+            if exc.code in ("proxy_disabled", "proxy_unused"):
+                raise DomainError(
+                    code=ErrorCode.MODEL_CONFIG_UNAVAILABLE,
+                    message="自选模型未接通，请切换至系统模型，或检查服务器和 Dify 的代理配置。",
+                    status_code=503, retryable=False, details={"reason": exc.code},
+                ) from exc
             if exc.code == "payload_too_long":
                 raise DomainError(
                     code=ErrorCode.DIFY_UNAVAILABLE,

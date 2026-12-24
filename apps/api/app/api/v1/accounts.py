@@ -272,6 +272,20 @@ async def publish_story(
 
 
 @community_router.delete(
+    "/conversations/{conversation_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    operation_id="deleteMyConversation",
+    summary="删除本人故事、聊天记录和社区发布",
+    responses={**UNAUTHORIZED_RESPONSE, 404: {"description": "没有找到这篇故事"}},
+)
+async def delete_my_conversation(
+    conversation_id: str, user: CurrentUser, accounts: Accounts
+) -> Response:
+    await accounts.delete_conversation(user, conversation_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@community_router.delete(
     "/conversations/{conversation_id}/publish",
     status_code=status.HTTP_204_NO_CONTENT,
     operation_id="unpublishStory",

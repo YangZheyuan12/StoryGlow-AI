@@ -709,3 +709,35 @@ input.input-error:not([type="checkbox"]):not([type="radio"]):not([type="file"]) 
   .app-shell .story-brand svg { width: 26px; }
   .app-shell .size-switch { padding-inline: 6px; }
 }
+
+.done-box .saved-note { font-size: 16px; margin-bottom: 16px; }
+.saved-body { white-space: pre-wrap; overflow-wrap: anywhere; text-align: left; font-size: 19px; line-height: 1.85; margin: 18px 0; }
+.side-card .recent-row { flex-wrap: wrap; padding: 16px 0; }
+.side-card .recent-row > div:first-child { flex: 1; min-width: 0; }
+.story-row-actions { display: flex; gap: 12px; width: 100%; justify-content: space-between; }
+.card-dialog p { line-height: 1.7; overflow-wrap: anywhere; }
+.side-card .recent-row b { font-size: 17px; overflow-wrap: anywhere; }
+.side-card .recent-row small { font-size: 14px; }
+.side-card .recent-row button { flex-shrink: 0; min-height: 44px; }
+
+.story-choices { display: grid; gap: 12px; }
+.story-choice {
+  display: flex; align-items: center; gap: 12px; text-align: left;
+  padding: 14px; border: 1px solid var(--line); border-radius: 18px;
+  color: var(--ink); background: var(--surface); font: inherit; font-size: 16px;
+  line-height: 1.55; cursor: pointer;
+}
+.story-choice:hover { border-color: var(--primary); }
+.story-choice strong { display: block; font-size: 20px; margin-bottom: 3px; }
+.story-choice small { font-size: 14px; font-weight: 500; color: var(--muted); }
+.story-choice span:last-child { margin-left: auto; font-size: 26px; color: var(--muted); }
+.story-choice svg, .voice-preview svg {
+  flex: none; width: 23px; height: 23px; fill: none; stroke: currentColor;
+  stroke-linejoin: round; stroke-linecap: round; stroke-width: 1.8;
+}
+.story-choice svg { box-sizing: content-box; padding: 11px; color: var(--primary); background: var(--primary-soft); border-radius: 15px; }
+.photo-choice svg { background: #fff0df; color: #a55321; }
+.composer-heading, .voice-preview { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.composer-heading { justify-content: space-between; margin-bottom: 8px; }
+.composer-heading label { margin: 0; font-size: 16px; }
+.voice-preview { padding: 7px 10px; border-radius: 18px; border: 1px solid var(--line); background: var(--surface); font-size: 14px; color: var(--muted); }

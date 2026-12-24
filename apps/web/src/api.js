@@ -1,4 +1,4 @@
-import { createMockConversation, getMockConversation, listMockConversations, interactMock } from './mock.js'
+import { deleteMockConversation, createMockConversation, getMockConversation, listMockConversations, interactMock } from './mock.js'
 import { createId } from './ids.js'
 import { clearSession, deviceId, readToken, saveSession, saveUser } from './auth.js'
 
@@ -256,6 +256,11 @@ export async function setMaterialFavorite(materialId, favorite) {
     `/api/v1/me/material-favorites/${encodeURIComponent(materialId)}`,
     favorite ? 'POST' : 'DELETE',
   )
+}
+
+export async function deleteConversation(id) {
+  if (usingMock) return deleteMockConversation(id)
+  return accountRequest(`/api/v1/conversations/${encodeURIComponent(id)}`, 'DELETE')
 }
 
 export async function listCommunityStories(offset = 0, limit = 20) {

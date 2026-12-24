@@ -38,6 +38,7 @@ class ModelRunClaims:
     model_config_id: str
     issued_at: int
     expires_at: int
+    stage: str = ""
 
 
 class ModelRunTokenCodec:
@@ -60,6 +61,7 @@ class ModelRunTokenCodec:
         workflow_run_id: str,
         task: WorkflowTask,
         model_config_id: str,
+        stage: str = "",
     ) -> str:
         if self._key is None:
             raise RuntimeError("MODEL_PROXY_SIGNING_KEY is not configured")
@@ -71,6 +73,7 @@ class ModelRunTokenCodec:
             "wid": workflow_run_id,
             "task": task.value,
             "mid": model_config_id,
+            "stage": stage,
             "iat": issued_at,
             "exp": issued_at + self._ttl_seconds,
         }
@@ -100,6 +103,7 @@ class ModelRunTokenCodec:
                 workflow_run_id=str(payload["wid"]),
                 task=WorkflowTask(payload["task"]),
                 model_config_id=str(payload["mid"]),
+                stage=payload.get("stage", ""),
                 issued_at=int(payload["iat"]),
                 expires_at=int(payload["exp"]),
             )
@@ -202,13 +206,16 @@ class ModelProxyService:
             model_run_id=claims.model_run_id,
             user_id=claims.user_id,
             conversation_id=claims.conversation_id,
-            workflow_run_id=claims.workflow_run_id,
-            request_id=None,
+            # The DB allows one primary call per workflow. Auxiliary calls use
+            # their own signed ids, retaining the parent in the request metadata.
+            workflow_run_id=None if claims.stage else claims.workflow_run_id,
+            request_id=claims.workflow_run_id if claims.stage else None,
             task=claims.task.value,
             model_config_id=claims.model_config_id,
             model_name=runtime.model_name,
             status="running",
-            request_payload=request.model_dump(mode="json"),
+            request_payload={**request.model_dump(mode="json"),
+                             **({"stage": claims.stage} if claims.stage else {})},
         )
         if not await self._runs.create(run):
             raise self._duplicate(claims.model_run_id)

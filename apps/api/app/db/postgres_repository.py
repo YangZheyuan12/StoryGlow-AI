@@ -85,6 +85,22 @@ class PostgresConversationRepository:
             )
             return [self._to_entity(model) for model in models]
 
+    async def delete_owned(self, conversation_id: str, user_id: str) -> bool:
+        async with self._session_factory() as session, session.begin():
+            owned = await session.scalar(
+                select(ConversationModel.id).where(
+                    ConversationModel.id == conversation_id, ConversationModel.user_id == user_id
+                ).with_for_update()
+            )
+            if owned is None:
+                return False
+            await session.execute(
+                delete(WorkflowRunModel).where(WorkflowRunModel.conversation_id == owned)
+            )
+            # Interactions, published copies and model runs cascade from this row.
+            await session.execute(delete(ConversationModel).where(ConversationModel.id == owned))
+            return True
+
     async def delete_for_user(self, user_id: str) -> None:
         async with self._session_factory() as session, session.begin():
             owned = select(ConversationModel.id).where(ConversationModel.user_id == user_id)

@@ -316,6 +316,25 @@ def test_story_likes_are_persisted_and_counted_for_the_author(client: TestClient
     assert unliked.json()["likes"] == 0
 
 
+def test_delete_single_story(client: TestClient) -> None:
+    owner, reader = register(client), register(client)
+    cid = story_to_draft(client, owner)
+    url = f"/api/v1/conversations/{cid}"
+    other = story_to_draft(client, owner)
+    new_conversation(client, owner)  # Opening the app creates a blank session, not a story.
+    post = client.post(url + "/publish", headers=auth(owner)).json()
+    assert client.delete(url).status_code == 401
+    assert client.delete(url, headers=auth(reader)).status_code == 404
+    assert client.get(url, headers=auth(owner)).status_code == 200
+    assert client.delete(url, headers=auth(owner)).status_code == 204
+    assert client.get(url, headers=auth(owner)).status_code == 404
+    assert client.delete(url, headers=auth(owner)).status_code == 404
+    mine = client.get("/api/v1/me/conversations", headers=auth(owner)).json()["items"]
+    assert {s["conversation_id"] for s in mine} == {other}
+    posts = client.get("/api/v1/community/stories", headers=auth(reader)).json()["items"]
+    assert all(s["story_id"] != post["story_id"] for s in posts)
+
+
 def test_cannot_publish_before_a_draft_exists(client: TestClient) -> None:
     session = register(client)
     cid = new_conversation(client, session)["conversation_id"]

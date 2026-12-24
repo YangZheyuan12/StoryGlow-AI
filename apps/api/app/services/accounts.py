@@ -26,6 +26,7 @@ from app.schemas.account import (
 )
 from app.services.entities import Conversation, PublishedStory, User
 from app.services.errors import DomainError
+from app.services.model_runs import InMemoryModelRunRepository
 from app.services.repositories import ConversationRepository
 
 SESSION_LIFETIME = timedelta(days=30)
@@ -278,10 +279,12 @@ class AccountService:
         conversations: ConversationRepository,
         *,
         invite_code: str = "",
+        memory_runs: InMemoryModelRunRepository | None = None,
     ) -> None:
         self._accounts = accounts
         self._conversations = conversations
         self._invite_code = invite_code
+        self._memory_runs = memory_runs
         self._failures: dict[str, tuple[int, float]] = {}
 
     # authentication ------------------------------------------------------------------
@@ -488,6 +491,18 @@ class AccountService:
             )
         )
         return self._story_out(story, viewer_id=user.user_id)
+
+    async def delete_conversation(self, user: User, conversation_id: str) -> None:
+        if not await self._conversations.delete_owned(conversation_id, user.user_id):
+            raise DomainError(
+                code=ErrorCode.CONVERSATION_NOT_FOUND,
+                message="没有找到这篇故事。",
+                status_code=404,
+            )
+        if self._memory_runs is not None:
+            await self._memory_runs.delete_owned(conversation_id, user.user_id)
+        # In-memory community posts are stored separately.
+        await self._accounts.delete_story(conversation_id, user.user_id)
 
     async def unpublish(self, user: User, conversation_id: str) -> None:
         await self._accounts.delete_story(conversation_id, user.user_id)

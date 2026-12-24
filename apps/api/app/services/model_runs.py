@@ -48,6 +48,12 @@ class InMemoryModelRunRepository:
         self.runs: dict[str, ModelRun] = {}
         self._lock = asyncio.Lock()
 
+    async def delete_owned(self, conversation_id: str, user_id: str) -> None:
+        async with self._lock:
+            for key, run in list(self.runs.items()):
+                if run.conversation_id == conversation_id and run.user_id == user_id:
+                    del self.runs[key]
+
     async def get(self, model_run_id: str) -> ModelRun | None:
         async with self._lock:
             run = self.runs.get(model_run_id)

@@ -82,9 +82,9 @@ const busy = ref(false)
 const busyMessage = ref('')
 const error = ref('')
 const notice = ref('')
+const photoGuide = ref(null)
 const guideDialog = ref(null)
 const cardDialog = ref(null)
-const newStoryDialog = ref(null)
 const cardButton = ref(null)
 const title = ref(null)
 const composer = ref(null)
@@ -340,26 +340,6 @@ function notify(message) {
   toastTimer = setTimeout(() => { toastText.value = '' }, 2600)
 }
 
-function requestNewStory() {
-  const hasCurrentContent = Boolean(
-    state.value?.story_card
-    || state.value?.draft
-    || input.value.trim()
-    || history.value.some(entry => entry.role === 'user' && entry.text?.trim()),
-  )
-  if (!state.value || !hasCurrentContent) return start()
-  if (!newStoryDialog.value?.open) newStoryDialog.value?.showModal()
-}
-
-async function saveCurrentAndStart() {
-  newStoryDialog.value?.close()
-  const previousId = state.value?.conversation_id
-  await start()
-  if (state.value?.conversation_id && state.value.conversation_id !== previousId) {
-    notify('当前对话已保存到草稿，可在「我的」中继续打开')
-  }
-}
-
 async function onAuthenticated(session) {
   account.value = session.user
   refreshModelData()
@@ -370,7 +350,7 @@ async function onAuthenticated(session) {
     profile.value = session.user.profile
     remembered.value = true
     editingProfile.value = false
-    await restoreOrStart()
+    await restoreConversation()
   } else {
     // No profile yet: collect it first, then saveProfile starts the conversation.
     profile.value = null
@@ -410,6 +390,7 @@ async function openConversation(conversationId) {
   error.value = ''
   try {
     apply(await getConversation(conversationId))
+    cardOpen.value = phase.value === 'review'
     refreshQuota()
     refreshModelUsage()
     if (!history.value.length && state.value?.ui_state === 'question') {
@@ -528,13 +509,16 @@ function savePreferences() {
   }
 }
 
-async function useAsset(asset) {
-  switchTab('design')
-  if (!state.value) await start()
-  input.value = `我想讲讲「${asset.title}」。`
-  notify('已带入素材，补充几句就能开始')
-  await nextTick()
-  document.getElementById('answerInput')?.focus()
+function onStoryDeleted(id) {
+  if (state.value?.conversation_id === id) {
+    state.value = reviewCard.value = retryRequest.value = null
+    history.value = []
+    input.value = draft.value = error.value = notice.value = ''
+    published.value = cardOpen.value = editingDraft.value = false
+    try { sessionStorage.removeItem(conversationKey) } catch { /* storage disabled */ }
+  }
+  refreshModelUsage()
+  refreshOverview()
 }
 
 async function saveProfile(value, remember, displayName) {
@@ -567,7 +551,6 @@ async function saveProfile(value, remember, displayName) {
   }
   editingProfile.value = false
   if (needsConversation) {
-    await start()
     switchTab('design')
   } else {
     notify('个人资料已更新')
@@ -579,11 +562,19 @@ async function saveProfile(value, remember, displayName) {
 }
 
 const phase = computed(() => state.value?.ui_state)
+const atOpening = computed(() => !state.value)
+
+async function beginTextStory() {
+  if (!state.value) await start()
+  await nextTick()
+  answerBox.value?.focus()
+}
+
 const actions = computed(() => state.value?.actions ?? [])
 const can = type => actions.value.some(action => action.type === type)
 const tabs = [
   { id: 'design', label: '讲故事', icon: 'M6 18l-3 3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4v7a4 4 0 0 1-4 4H6Z M8 9h8 M8 13h5' },
-  { id: 'library', label: '素材库', icon: 'M3 7V5a2 2 0 0 1 2-2h5l3 4h6a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z M3 9h18' },
+  { id: 'library', label: '我的故事', icon: 'M3 7V5a2 2 0 0 1 2-2h5l3 4h6a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z M3 9h18' },
   { id: 'community', label: '社区', icon: 'M13 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z M2 20a7 6 0 0 1 14 0 M16 5a4 4 0 0 1 0 7 M18 15q4 1 4 5' },
   { id: 'profile', label: '我的', icon: 'M16 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z M4 21a8 7 0 0 1 16 0Z' },
 ]
@@ -834,18 +825,23 @@ async function copy() {
 }
 
 function goWrite() {
+  if (busy.value) return
+  state.value = reviewCard.value = retryRequest.value = null
+  history.value = []
+  input.value = draft.value = error.value = notice.value = ''
+  published.value = cardOpen.value = editingDraft.value = false
+  try { sessionStorage.removeItem(conversationKey) } catch { /* storage disabled */ }
   switchTab('design')
-  nextTick(() => requestNewStory())
 }
 
-async function restoreOrStart() {
+async function restoreConversation() {
   let conversationId = ''
   try {
     conversationId = sessionStorage.getItem(conversationKey) || ''
   } catch {
     // Fall back to a new conversation when storage is blocked.
   }
-  if (!conversationId) return start()
+  if (!conversationId) return
 
   busy.value = true
   busyMessage.value = '正在翻开您上次讲的故事…'
@@ -857,7 +853,6 @@ async function restoreOrStart() {
     }
   } catch {
     try { sessionStorage.removeItem(conversationKey) } catch { /* ignore */ }
-    await start()
   } finally {
     busy.value = false
     busyMessage.value = ''
@@ -885,9 +880,9 @@ onMounted(async () => {
   if (signedIn.value) {
     refreshModelData()
     refreshQuota()
+    refreshOverview()
   }
-  if (signedIn.value) refreshOverview()
-  if (guestDemo || (profile.value && signedIn.value)) restoreOrStart()
+  if (guestDemo || (profile.value && signedIn.value)) restoreConversation()
 })
 </script>
 
@@ -922,21 +917,33 @@ onMounted(async () => {
         <section v-show="signedIn && activeTab === 'design'" class="page-inner">
           <div v-if="phase !== 'draft' && phase !== 'complete'" class="page-head">
             <div class="story-intro">
-              <h1 v-if="!state">讲个新故事</h1>
-              <h1 v-else>梳理您的故事……</h1>
-              <p>和拾光聊聊您的经历，我们会帮您把珍贵的回忆写成属于您的故事。</p>
+              <h1>{{ atOpening ? '今天想讲点什么？' : '说说您的故事……' }}</h1>
+              <p v-if="atOpening">和拾光聊聊您的经历，我们会帮您把珍贵的回忆写成属于您的故事。</p>
             </div>
             <div v-if="state" class="story-actions">
               <button class="btn btn-ghost" type="button" aria-haspopup="dialog" @click="guideDialog.showModal()">如何使用</button>
-              <button class="btn btn-primary" type="button" :disabled="busy" @click="requestNewStory">讲个新故事</button>
+              <button class="btn btn-primary" type="button" :disabled="busy" @click="goWrite">{{ history.length <= 1 ? '返回选择' : '讲个新故事' }}</button>
             </div>
           </div>
 
-          <p v-if="quota && !quota.unlimited" class="mode" data-testid="quota">
+          <div v-if="atOpening" class="story-choices">
+            <button type="button" class="story-choice" :disabled="busy" @click="beginTextStory">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-5 4v-4a2 2 0 0 1-1-2V6a2 2 0 0 1 2-2Z M8 9h8 M8 13h5"/></svg>
+              <span><strong>直接聊聊</strong>想到什么就说什么，我们陪您慢慢回忆。</span>
+              <span aria-hidden="true">›</span>
+            </button>
+            <button type="button" class="story-choice photo-choice" aria-haspopup="dialog" @click="photoGuide.showModal()">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="9" cy="9" r="2"/><path d="m3 17 5-4 3 3 5-6 5 6"/></svg>
+              <span><strong>从照片开始 <small>功能预览</small></strong>选一张有纪念意义的照片，聊聊照片背后的故事。</span>
+              <span aria-hidden="true">›</span>
+            </button>
+          </div>
+
+          <p v-if="state && quota && !quota.unlimited" class="mode" data-testid="quota">
             免费写故事还剩 {{ quota.remaining }} / {{ quota.limit }} 次（每篇只计一次，换写法不另计）
           </p>
 
-          <div v-if="!usingMock && !guestDemo && state" class="model-toolbar" data-testid="story-model-picker">
+          <div v-if="!usingMock && !guestDemo && state && phase !== 'complete'" class="model-toolbar" data-testid="story-model-picker">
             <label>本故事使用模型
               <select :value="state.model_config_id || ''" :disabled="busy || phase === 'complete'" @change="changeConversationModel">
                 <option value="">系统模型（Dify）</option>
@@ -950,13 +957,7 @@ onMounted(async () => {
             </div>
           </div>
 
-          <div v-if="!state" class="card empty-card">
-            <div class="empty-mark">✧</div>
-            <h2>今天想讲点什么？</h2>
-            <button class="btn btn-primary" type="button" :disabled="busy" @click="start">开始讲述</button>
-          </div>
-
-          <div v-else-if="phase !== 'complete'" class="card">
+          <div v-if="state && phase !== 'complete'" class="card">
             <div class="card-head">
               <h2>和拾光聊一聊</h2>
               <button v-if="phase === 'question' && can('organize')" class="btn btn-outline btn-sm"
@@ -1049,8 +1050,14 @@ onMounted(async () => {
 
             <div v-if="phase !== 'draft' && !cardOpen" class="composer-box">
               <p v-if="input.trim() && phase !== 'question'" class="hint-text">请先发送，再整理或查看故事卡。</p>
-              <label for="answerInput">您的补充</label>
-              <textarea ref="answerBox" id="answerInput" :readonly="!!pendingText" @input="clearTextRetry" maxlength="5000" v-model="input" rows="3" placeholder="补充细节、纠正内容，或告诉我想怎么写……"></textarea>
+              <div class="composer-heading">
+                <label for="answerInput">{{ history.length <= 1 ? '写下您想记录的事' : '您的补充' }}</label>
+                <button type="button" class="voice-preview" disabled>
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4M9 22h6"/></svg>
+                  语音输入 · 暂未开放
+                </button>
+              </div>
+              <textarea ref="answerBox" id="answerInput" :readonly="!!pendingText" @input="clearTextRetry" maxlength="5000" v-model="input" rows="3" :placeholder="history.length <= 1 ? '比如，我一直记得那一天……' : '补充细节、纠正内容，或告诉我想怎么写……'"></textarea>
               <div class="action-row">
                 <button v-if="phase === 'question' && state.question && can('skip')" class="btn btn-ghost" type="button" :disabled="busy" @click="skipQuestion">换个问题</button>
                 <button class="btn btn-primary push" type="button" :disabled="busy || !input.trim()" @click="send">发送</button>
@@ -1059,12 +1066,14 @@ onMounted(async () => {
           </div>
 
           <div v-else-if="phase === 'complete'" class="card done-box">
-            <div class="done-icon">✓</div>
-            <h3>这篇故事已经收好啦</h3>
+            <p v-if="!guestDemo && !usingMock" class="saved-note">已保存，随时可以在「我的故事」中查看。</p>
+            <p v-else-if="usingMock" class="saved-note">演示故事仅保留到刷新页面前。</p>
+            <h2 class="draft-title">{{ draftTitle || '您的故事短文' }}</h2>
             <ReadAloud v-if="activeTab === 'design' && signedIn && !busy && draft" :text="spokenStory" label="听听我的故事" />
-            <p>{{ state.message || '它现在在您的故事集里，也可以随时复制分享给朋友。' }}</p>
+            <article class="saved-body">{{ draft || '暂时无法读取正文，请刷新后重试。' }}</article>
             <div class="action-row center">
-              <button class="btn btn-primary" type="button" @click="requestNewStory">讲一个新故事</button>
+              <button v-if="!guestDemo" class="btn btn-ghost" type="button" @click="switchTab('library')">返回我的故事</button>
+              <button class="btn btn-primary" type="button" @click="goWrite">讲一个新故事</button>
               <button v-if="can('continue_editing')" class="btn btn-ghost" type="button" :disabled="busy" @click="runAction('continue_editing')">继续修改</button>
               <button v-if="!guestDemo" class="btn btn-ghost" type="button" @click="switchTab('community')">去社区看看</button>
               <button class="btn btn-ghost" type="button" v-if="approved" @click="copy">复制故事</button>
@@ -1078,6 +1087,7 @@ onMounted(async () => {
             </div>
           </div>
 
+
           <div v-if="error" class="feedback" role="alert">
             <p>{{ error }}</p>
             <button v-if="retryRequest || !state" class="btn btn-ghost btn-sm" type="button" :disabled="busy" @click="retry">{{ retryRequest === 'start' ? '重新开始' : '再试一次' }}</button>
@@ -1088,15 +1098,7 @@ onMounted(async () => {
         </section>
 
         <section v-show="signedIn && activeTab === 'library'" class="page-inner">
-          <LibraryView
-            v-if="signedIn && !guestDemo"
-            :active="activeTab === 'library'"
-            :favorite-material-ids="myOverview.favorite_material_ids"
-            @use="useAsset"
-            @notify="notify"
-            @open="openConversation"
-            @overview-change="applyOverview"
-          />
+          <LibraryView v-if="signedIn && !guestDemo" :active="activeTab === 'library'" @notify="notify" :busy="busy" @deleted="onStoryDeleted" @open="openConversation" />
         </section>
 
         <section v-show="signedIn && activeTab === 'community'" class="page-inner">
@@ -1129,7 +1131,7 @@ onMounted(async () => {
                 <div><b>{{ myOverview.stats.likes_received }}</b><span>获得点赞</span></div>
               </div>
               <div class="action-row">
-                <button class="btn btn-ghost" type="button" @click="switchTab('library')">去素材库看我的故事</button>
+                <button class="btn btn-ghost" type="button" @click="switchTab('library')">查看我的故事</button>
                 <button class="btn btn-ghost" type="button" @click="editingProfile = true">编辑资料</button>
                 <button v-if="!usingMock" class="btn btn-ghost" type="button" @click="signOut">退出登录</button>
                 <button class="btn btn-ghost" type="button" @click="notify('个人主页分享将在社区上线后开放')">分享我的故事名片</button>
@@ -1232,6 +1234,18 @@ onMounted(async () => {
         </button>
       </nav>
 
+      <dialog ref="photoGuide" class="card-dialog" aria-labelledby="photo-title">
+        <section class="dialog-content">
+          <h2 id="photo-title">从照片开始</h2>
+          <p>照片上传暂未开放。以后选好照片，拾光会根据画面问您一个问题，陪您回忆当时的故事。</p>
+          <p>现在也可以看着照片，写写“照片里有谁？那天发生了什么？”</p>
+          <div class="action-row">
+            <button type="button" class="btn btn-ghost" autofocus @click="photoGuide.close()">返回</button>
+            <button type="button" class="btn btn-primary push" :disabled="busy" @click="photoGuide.close(); beginTextStory()">用文字讲讲</button>
+          </div>
+        </section>
+      </dialog>
+
       <dialog ref="guideDialog" class="card-dialog story-guide" aria-labelledby="guide-title" @click.self="guideDialog.close()">
         <section class="dialog-content">
           <div class="dialog-head">
@@ -1243,22 +1257,9 @@ onMounted(async () => {
             <li>不喜欢助手的回复，点「换个问题」。如果已经讲得差不多了，拾光会先整理故事卡。</li>
             <li>点「整理故事」查看或修改故事卡。若想再补充，点「继续聊聊」。</li>
             <li>看过故事卡后，点「写故事」。写好后也能返回故事卡修改。</li>
+            <li>点「满意，保存故事」，以后到「我的故事」查看全文。</li>
           </ol>
           <button type="button" class="btn btn-primary" @click="guideDialog.close()">我知道了</button>
-        </section>
-      </dialog>
-
-      <dialog ref="newStoryDialog" class="card-dialog" @click.self="newStoryDialog.close()">
-        <section class="dialog-content">
-          <div class="dialog-head">
-            <h2>是否保存当前对话及故事？</h2>
-            <button class="dialog-close" type="button" aria-label="关闭新建故事确认" @click="newStoryDialog.close()">×</button>
-          </div>
-          <p class="dialog-note">保存后会作为草稿出现在「我的」中，并保留完整对话，之后可以继续打开。</p>
-          <div class="action-row">
-            <button class="btn btn-ghost" type="button" @click="newStoryDialog.close()">取消</button>
-            <button class="btn btn-primary push" type="button" :disabled="busy" @click="saveCurrentAndStart">保存到草稿并新建</button>
-          </div>
         </section>
       </dialog>
 
