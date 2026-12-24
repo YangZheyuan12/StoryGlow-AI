@@ -25,7 +25,7 @@ test('the mock follows the public backend contract through draft generation', ()
 
   const ready = chat.answer('第一次我站在最后一排，跟不上。后来终于能跳完整支舞了，特别有成就感。')
   assert.equal(ready.ui_state, 'question')
-  assert.match(ready.message, /整理故事卡/)
+  assert.match(ready.message, /整理故事/)
 
   const review = chat.command('organize')
   assert.equal(review.ui_state, 'review')
@@ -102,4 +102,28 @@ test('repeated skips keep the conversation open until the user organizes', () =>
 
   assert.equal(state.ui_state, 'question')
   assert.ok(state.actions.some(action => action.type === 'organize'))
+})
+
+test('a natural organize request opens the card without becoming story content', () => {
+  const chat = start()
+  chat.answer('去年我第一次参加社区舞蹈课。')
+  const review = chat.answer('帮我整理故事')
+
+  assert.equal(review.ui_state, 'review')
+  assert.doesNotMatch(review.story_card.event, /帮我整理故事/)
+})
+
+test('the mock pauses at eight turns and can resume for one more answer', () => {
+  const chat = start()
+  let state
+  for (let turn = 1; turn <= 8; turn += 1) {
+    state = chat.answer(`第 ${turn} 次补充。`)
+  }
+  assert.equal(state.ui_state, 'review')
+
+  state = chat.command('continue_chat')
+  assert.equal(state.ui_state, 'question')
+  state = chat.answer('后来还下起了小雨。')
+  assert.equal(state.ui_state, 'review')
+  assert.match(JSON.stringify(state.story_card), /小雨/)
 })

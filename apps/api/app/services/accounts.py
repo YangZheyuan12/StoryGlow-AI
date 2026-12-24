@@ -470,6 +470,12 @@ class AccountService:
                 message="请先生成成稿，再发布到社区。",
                 status_code=409,
             )
+        if not conversation.draft.approved:
+            raise DomainError(
+                code=ErrorCode.ACTION_NOT_ALLOWED,
+                message="成稿还有需要修改的地方，暂时不能发布。",
+                status_code=409,
+            )
         card = conversation.confirmed_story_card or conversation.story_card
         story = await self._accounts.upsert_story(
             PublishedStory(

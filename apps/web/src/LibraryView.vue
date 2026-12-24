@@ -12,7 +12,6 @@ const myStories = ref([])
 const loadingStories = ref(false)
 
 async function loadStories() {
-  if (usingMock) return
   loadingStories.value = true
   try {
     myStories.value = (await listMyConversations()).items
@@ -95,18 +94,19 @@ function pickFile(event) {
       <input ref="fileInput" class="hidden" type="file" multiple @change="pickFile">
     </div>
 
-    <div v-if="!usingMock" class="card side-card">
+    <div class="card side-card">
       <div class="card-head">
         <h2>我的故事</h2>
         <span class="badge badge-soft">{{ loadingStories ? '加载中…' : myStories.length + ' 篇' }}</span>
       </div>
+      <p v-if="usingMock" class="hint-text">演示故事仅保留到刷新页面前。</p>
       <p v-if="!loadingStories && !myStories.length" class="hint-text">
-        还没有故事。去「设计」页讲一件您记得的事吧。
+        还没有故事。去「讲故事」页讲一件您记得的事吧。
       </p>
       <div v-for="story in myStories" :key="story.conversation_id" class="recent-row">
         <div>
           <b>{{ story.title }}</b>
-          <small>{{ story.updated_at ? new Date(story.updated_at).toLocaleDateString('zh-CN') : '' }} · {{ stateLabel[story.ui_state] || story.ui_state }}</small>
+          <small>{{ story.updated_at ? new Date(story.updated_at).toLocaleDateString('zh-CN') + ' · ' : '' }}{{ stateLabel[story.ui_state] || story.ui_state }}</small>
         </div>
         <span v-if="story.published" class="badge badge-mint">已发布</span>
         <span v-else-if="story.has_draft" class="badge badge-soft">有草稿</span>

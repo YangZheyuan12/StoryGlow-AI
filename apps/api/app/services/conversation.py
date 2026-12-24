@@ -4,6 +4,7 @@ import json
 import re
 from asyncio import Lock
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
 from functools import wraps
 from typing import Concatenate, cast
 from uuid import UUID, uuid4
@@ -25,6 +26,7 @@ from app.schemas import (
     UIState,
     UserProfile,
 )
+from app.schemas.conversation import ReviewDraftRequest
 from app.services.entities import Conversation, InteractionRecord
 from app.services.errors import DomainError
 from app.services.repositories import (
@@ -35,10 +37,6 @@ from app.services.repositories import (
 
 DRAFT_MIN_CHARS = 500
 DRAFT_MAX_CHARS = 800
-DRAFT_OFFER_AFTER_FOLLOW_UPS = 5
-DRAFT_OFFER_TEXT = "要我帮您先写一篇故事看看吗？"
-
-
 def count_draft_characters(content: str) -> int:
     """Count visible body-text characters consistently, excluding whitespace."""
     return sum(not character.isspace() for character in content)
@@ -55,6 +53,23 @@ def estimate_draft_characters(story_card: StoryCard) -> int:
     supported_chars = sum(count_draft_characters(fact or "") for fact in facts)
     filled_fields = sum(bool(fact and fact.strip()) for fact in facts)
     return min(DRAFT_MAX_CHARS, 100 + supported_chars * 3 + filled_fields * 110)
+
+
+AUTO_PROMPT_LIMIT = 8
+ORGANIZE_HINTS = {
+    3: "想先看看，可以点「整理故事」。",
+    5: "不用每题都答。点「整理故事」就能先看故事卡，之后还能补充。",
+}
+# Only standalone requests or a final request clause. Quoted speech and
+# negative instructions must not turn a narrated event into a command.
+_ORGANIZE_REQUEST = re.compile(
+    r"(?:^|[，。！？,!?；;\n])\s*(?:好[了的]?[，, ]*)?(?:请|麻烦)?(?:你|您)?"
+    r"(?:现在|就)?(?:直接|先)?(?:帮我|给我|替我)?(?:先|直接)?"
+    r"(?:整理(?:一下|下)?(?:成)?(?:这段|这个|我的)?(?:故事卡|故事|短文)?"
+    r"|(?:生成|写)(?:一下|一篇|成)?(?:故事|短文)(?:看看)?|不问了|别问了|别再问了|不用再问了"
+    r"|(?:其他|别的)?没(?:有)?什么要补充的了|就讲到这里)"
+    r"(?:了|吧|啦|就好)*[。！!\s]*$"
+)
 
 
 def serialized_mutation[**P, R](
@@ -198,25 +213,7 @@ class ConversationService:
             return cached
 
         normalized_answer = answer.strip()
-        if (
-            self._draft_offer_was_sent(conversation)
-            and self._is_story_draft_request(normalized_answer)
-        ):
-            if conversation.story_card is None:
-                analysis = await self._analyze(conversation, intent="organize")
-                conversation.story_card = analysis.facts.model_copy(deep=True)
-            conversation.messages.append(
-                ConversationMessage(role=MessageRole.USER, text=normalized_answer)
-            )
-            conversation.current_question = None
-            conversation.ui_state = UIState.REVIEW
-            conversation.message = "已根据目前内容整理成故事卡，请核对后确认。"
-            return await self._commit(
-                conversation,
-                request_id,
-                action="organize_by_reply",
-                user_input=normalized_answer,
-            )
+        requested, story_answer = self._split_organize_request(normalized_answer)
 
         answered_slot = (
             conversation.current_question.slot
@@ -230,14 +227,23 @@ class ConversationService:
         conversation.draft = None
         conversation.confirmed_story_card = None
         conversation.confirmed_version = None
-        conversation.answers.append(normalized_answer)
-        conversation.answer_slots.append(answered_slot)
-        conversation.messages.append(
-            ConversationMessage(role=MessageRole.USER, text=normalized_answer)
-        )
+        if story_answer:
+            conversation.answers.append(story_answer)
+            conversation.answer_slots.append(answered_slot)
 
-        analysis = await self._analyze(conversation)
-        await self._advance_from_analysis(conversation, analysis)
+        if requested:
+            # Analyze before recording a request-only message. Otherwise the model
+            # may mistake “帮我整理故事” for a narrated fact.
+            analysis = await self._analyze(conversation, intent="organize")
+            conversation.messages.append(
+                ConversationMessage(role=MessageRole.USER, text=normalized_answer)
+            )
+        else:
+            conversation.messages.append(
+                ConversationMessage(role=MessageRole.USER, text=normalized_answer)
+            )
+            analysis = await self._analyze(conversation)
+        await self._advance_from_analysis(conversation, analysis, requested=requested)
 
         return await self._commit(
             conversation,
@@ -364,7 +370,7 @@ class ConversationService:
         )
         conversation.confirmed_story_card = None
         conversation.confirmed_version = None
-        conversation.message = "故事卡已更新，请确认无误后再生成短文。"
+        conversation.message = "故事卡已更新，请确认无误后再写故事。"
         return await self._commit(conversation, request_id, action="update_story_card")
 
     @serialized_mutation
@@ -385,7 +391,7 @@ class ConversationService:
         conversation.confirmed_story_card = conversation.story_card.model_copy(deep=True)
         conversation.confirmed_version = conversation.version + 1
         conversation.ui_state = UIState.DRAFT
-        conversation.message = "故事卡已确认，可以生成短文。"
+        conversation.message = "故事卡已确认，可以写故事。"
         return await self._commit(conversation, request_id, action="confirm_story_card")
 
     @serialized_mutation
@@ -401,11 +407,48 @@ class ConversationService:
         if cached is not None:
             return cached
         if conversation.confirmed_story_card is None:
-            raise self._action_not_allowed(conversation, "请先确认故事卡，再生成短文。")
+            raise self._action_not_allowed(conversation, "请先确认故事卡，再写故事。")
 
         conversation.draft = await self._write_draft(conversation)
-        conversation.message = "短文已经生成，您可以重新生成或完成故事。"
+        conversation.message = self._draft_message(conversation.draft)
         return await self._commit(conversation, request_id, action="generate_draft")
+
+    @staticmethod
+    def _draft_message(draft: Draft) -> str:
+        if draft.approved:
+            return "这版故事可以复制、保存或分享了。"
+        return "有些细节可能和之前说的不太一样，您可以保留这版，也可以再改改。"
+
+    @serialized_mutation
+    async def review_draft(
+        self, conversation_id: str, body: ReviewDraftRequest
+    ) -> ConversationResponse:
+        conversation, cached = await self._prepare_mutation(
+            conversation_id,
+            request_id=body.request_id,
+            expected_version=body.expected_version,
+            allowed_states={UIState.DRAFT},
+        )
+        if cached is not None:
+            return cached
+        draft = conversation.draft
+        card = conversation.confirmed_story_card
+        if not draft or not card:
+            raise self._action_not_allowed(conversation, "请先写故事。")
+        if body.intent == "confirm":
+            if draft.approved:
+                raise self._action_not_allowed(conversation, "这一版已经可以保存了。")
+            draft.confirmed_at = datetime.now(UTC)
+        else:
+            assert body.content is not None
+            conversation.draft = await self._agent_call(
+                self._agent.verify_draft(
+                    card, body.content.strip(), conversation_id=conversation_id,
+                    context=self._context(conversation),
+                )
+            )
+        conversation.message = self._draft_message(conversation.draft)
+        return await self._commit(conversation, body.request_id, action=f"draft_{body.intent}")
 
     @serialized_mutation
     async def complete(
@@ -420,8 +463,10 @@ class ConversationService:
         if cached is not None:
             return cached
         if conversation.draft is None:
-            raise self._action_not_allowed(conversation, "请先生成短文，再完成故事。")
+            raise self._action_not_allowed(conversation, "请先写故事，再完成故事。")
 
+        if not conversation.draft.approved:
+            raise self._action_not_allowed(conversation, "请先核对故事内容。")
         conversation.ui_state = UIState.COMPLETE
         conversation.message = "故事已经完成。"
         response = await self._commit(conversation, request_id, action="complete")
@@ -486,7 +531,8 @@ class ConversationService:
         )
 
     async def _advance_from_analysis(
-        self, conversation: Conversation, analysis: AnalyzeTurnData, *, resume: bool = False
+        self, conversation: Conversation, analysis: AnalyzeTurnData, *,
+        resume: bool = False, requested: bool = False,
     ) -> None:
         missing_slots = [
             slot for slot in analysis.missing_slots if slot not in conversation.skipped_slots
@@ -500,6 +546,15 @@ class ConversationService:
         if ready is None:
             ready = not missing_slots and not analysis.reply
         ready = bool(ready and estimated_chars >= DRAFT_MIN_CHARS)
+        turns = sum(message.role is MessageRole.USER for message in conversation.messages)
+        if not resume and (requested or turns >= AUTO_PROMPT_LIMIT):
+            self._move_to_review(
+                conversation,
+                analysis=analysis,
+                safety_review=analysis.safety_flag == "review",
+                paused=True,
+            )
+            return
         if not resume and (
             analysis.safety_flag == "review" or (ready and not self._separate_questions)
         ):
@@ -524,16 +579,37 @@ class ConversationService:
             )
             return
 
-        # In four-workflow mode, analysis and question composition are deliberately
-        # separate model calls. When every core slot is already filled, rotate a
-        # detail direction so the question workflow can still deepen the story.
+        # V2.3 can deliberately leave missing_slots empty when the best response
+        # is to listen or pause instead of forcing another question.
+        listen = (
+            self._separate_questions
+            and not resume
+            and analysis.ready_to_generate is False
+            and "missing_slots" in analysis.model_fields_set
+            and not analysis.missing_slots
+            and bool(analysis.reply)
+        )
+        if (
+            listen
+            and turns == 1
+            and not conversation.skipped_slots
+            and analysis.reply
+            and analysis.reply.rstrip("。！. ").endswith(("我记下了", "我记住了"))
+            and not any(mark in analysis.reply for mark in ("？", "?"))
+            and not re.search(
+                r"想想|别问|不想|先停|等一下|慢慢|记不清",
+                conversation.answers[-1],
+            )
+        ):
+            listen = False
+
         if (
             self._separate_questions
             and self._reuse_analysis_question_for_custom_models
             and conversation.model_config_id is not None
             and not resume
             and self._is_usable_follow_up(analysis.reply)
-        ):
+        ) or (listen and analysis.reply):
             question = Question(
                 slot=next(iter(missing_slots), QuestionSlot.EVENT),
                 text=analysis.reply.strip(),
@@ -588,22 +664,16 @@ class ConversationService:
             )
         else:
             question = Question(slot=QuestionSlot.EVENT, text="还有哪个细节是您想留下的？")
+        hint = ORGANIZE_HINTS.get(turns)
+        if hint and not resume and not listen and "整理故事" not in question.text:
+            text = f"{question.text}\n{hint}"
+            if len(text) <= 200:
+                question = Question(slot=question.slot, text=text)
         conversation.ui_state = UIState.QUESTION
         if conversation.story_card:
             conversation.story_card = analysis.facts.model_copy(deep=True)
-        next_follow_up_count = conversation.follow_up_count + 1
-        already_offered = any(
-            DRAFT_OFFER_TEXT in message.text for message in conversation.messages
-        )
-        if (
-            next_follow_up_count >= DRAFT_OFFER_AFTER_FOLLOW_UPS
-            and not already_offered
-            and DRAFT_OFFER_TEXT not in question.text
-        ):
-            question = question.model_copy(
-                update={"text": f"{question.text.rstrip()}\n{DRAFT_OFFER_TEXT}"}
-            )
-        conversation.follow_up_count = next_follow_up_count
+        if not listen:
+            conversation.follow_up_count += 1
         conversation.current_question = question
         conversation.message = question.text
         conversation.messages.append(
@@ -620,22 +690,12 @@ class ConversationService:
         return candidate.endswith(("？", "?"))
 
     @staticmethod
-    def _draft_offer_was_sent(conversation: Conversation) -> bool:
-        return any(
-            message.role is MessageRole.GUIDE and DRAFT_OFFER_TEXT in message.text
-            for message in conversation.messages
-        )
-
-    @staticmethod
-    def _is_story_draft_request(reply: str) -> bool:
-        candidate = re.sub(r"[\s，。！？!?、,.；;：:]+", "", reply)
-        if candidate in {"可以", "可以的", "好", "好的", "好吧", "行", "麻烦了"}:
-            return True
-        if any(negative in candidate for negative in ("不写", "别写", "不要", "不用")):
-            return False
-        return len(candidate) <= 18 and any(
-            intent in candidate for intent in ("写一篇故事", "写个故事", "整理故事卡")
-        )
+    def _split_organize_request(reply: str) -> tuple[bool, str]:
+        match = _ORGANIZE_REQUEST.search(reply)
+        if match is None:
+            return False, reply
+        story_text = reply[: match.start()].rstrip(" \t\r\n，。！？,!?；;")
+        return True, story_text
 
     @staticmethod
     def _move_to_review(
@@ -643,16 +703,20 @@ class ConversationService:
         *,
         analysis: AnalyzeTurnData,
         safety_review: bool = False,
+        paused: bool = False,
     ) -> None:
         conversation.story_card = analysis.facts.model_copy(deep=True)
         conversation.current_question = None
         conversation.ui_state = UIState.REVIEW
-        conversation.message = (
-            "这段内容需要您特别核对，请确认故事卡中没有不适合公开的信息。"
-            if safety_review
-            else (analysis.reply if analysis.ready_to_generate else None)
-            or "故事卡已准备好。您可以打开看看，也可以继续补充。"
-        )
+        if safety_review:
+            conversation.message = "这段内容需要您特别核对，请确认故事卡中没有不适合公开的信息。"
+        elif paused:
+            conversation.message = "我先把您讲的内容整理到故事卡里了。您可以看看，想起什么再补充。"
+        else:
+            conversation.message = (
+                (analysis.reply if analysis.ready_to_generate else None)
+                or "故事卡已准备好。您可以打开看看，也可以继续补充。"
+            )
 
         conversation.messages.append(
             ConversationMessage(role=MessageRole.GUIDE, text=conversation.message)
@@ -800,10 +864,10 @@ class ConversationService:
         if conversation.ui_state is UIState.QUESTION:
             actions = [
                 AvailableAction(type=ActionType.SUBMIT, label="提交"),
-                AvailableAction(type=ActionType.ORGANIZE, label="整理故事卡"),
+                AvailableAction(type=ActionType.ORGANIZE, label="整理故事"),
             ]
             if conversation.current_question is not None:
-                actions.insert(1, AvailableAction(type=ActionType.SKIP, label="跳过这题"))
+                actions.insert(1, AvailableAction(type=ActionType.SKIP, label="换个问题"))
             return actions
         if conversation.ui_state is UIState.REVIEW:
             return [
@@ -814,14 +878,16 @@ class ConversationService:
         if conversation.ui_state is UIState.DRAFT and conversation.draft is None:
             return [
                 AvailableAction(type=ActionType.SUBMIT, label="继续聊天"),
-                AvailableAction(type=ActionType.GENERATE_DRAFT, label="生成短文"),
+                AvailableAction(type=ActionType.GENERATE_DRAFT, label="写故事"),
             ]
         if conversation.ui_state is UIState.DRAFT:
             return [
                 AvailableAction(type=ActionType.SUBMIT, label="继续聊天"),
-                AvailableAction(type=ActionType.REGENERATE, label="重新生成"),
-                AvailableAction(type=ActionType.FINISH, label="完成"),
-            ]
+                AvailableAction(type=ActionType.REGENERATE, label="换一种写法"),
+            ] + (
+                [AvailableAction(type=ActionType.FINISH, label="完成")]
+                if conversation.draft and conversation.draft.approved else []
+            )
         return [
             AvailableAction(type=ActionType.CONTINUE_EDITING, label="继续修改"),
             AvailableAction(type=ActionType.RESTART, label="讲述新故事"),

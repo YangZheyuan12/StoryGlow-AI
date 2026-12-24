@@ -165,17 +165,33 @@ class DifyAgentGateway:
             },
             output_model=WriteDraftData,
         )
+        return await self.verify_draft(
+            story_card, written.content, conversation_id=conversation_id, context=context
+        )
+
+    async def verify_draft(
+        self,
+        story_card: StoryCard,
+        content: str,
+        *,
+        conversation_id: str,
+        context: dict[str, object] | None = None,
+    ) -> Draft:
+        story_card_json = story_card.model_dump_json()
+        context_inputs = dict(context or {})
+        context_inputs.pop("__draft_target_min", None)
+        context_inputs.pop("__draft_target_max", None)
         verified = await self._execute(
             task=WorkflowTask.VERIFY_DRAFT,
             conversation_id=conversation_id,
             inputs={
                 **context_inputs,
                 "story_card_json": story_card_json,
-                "draft": written.content,
+                "draft": content,
             },
             output_model=VerifyDraftData,
         )
-        return Draft(content=written.content, verification=verified)
+        return Draft(content=content, verification=verified)
 
     def story_completed(self, conversation_id: str) -> None:
         self._usage.summary(conversation_id, completed=True)

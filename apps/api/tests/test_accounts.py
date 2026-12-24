@@ -1,5 +1,6 @@
 import os
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from uuid import uuid4
 
 import pytest
@@ -350,6 +351,7 @@ async def test_publish_allows_draft_with_revision_issues() -> None:
                 status=VerificationStatus.NEEDS_REVISION,
                 issues=["当前正文较短。"],
             ),
+            confirmed_at=datetime.now(UTC),
         ),
         user_id=user.user_id,
     )

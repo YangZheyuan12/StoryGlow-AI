@@ -12,8 +12,8 @@ const questions = {
 const actions = {
   question: [
     { type: 'submit', label: '提交' },
-    { type: 'skip', label: '跳过这题' },
-    { type: 'organize', label: '整理故事卡' },
+    { type: 'skip', label: '换个问题' },
+    { type: 'organize', label: '整理故事' },
   ],
   review: [
     { type: 'edit_story_card', label: '修改故事卡' },
@@ -27,6 +27,11 @@ const actions = {
 const feelingWord = /开心|高兴|快乐|难过|害怕|害羞|紧张|感动|骄傲|成就感|不好意思|踏实|自在|兴奋|失落|着急|感激|安心|遗憾|自豪|沮丧|欣慰|满足|难忘|惊喜|轻松|有趣|舍不得|很累|既.{1,10}又/
 const sceneWord = /第一次|那天|那晚|那一刻|当时|站在|坐在|刚开始|最后一排|突然|的时候|门口|路上|跟不上|听见|看到/
 const mentionOfAction = /开始|学会|学做|参加|去过|去了|报名|遇到|收到|做了|跳舞|爬山|种花|跑步|骑车|散步|钓鱼|练习/
+const organizeHints = {
+  3: '想先看看，可以点「整理故事」。',
+  5: '不用每题都答。点「整理故事」就能先看故事卡，之后还能补充。',
+}
+const organizeRequest = /(?:^|[，。！？,!?；;\n])\s*(?:好[了的]?[，, ]*)?(?:请|麻烦)?(?:你|您)?(?:现在|就)?(?:直接|先)?(?:帮我|给我|替我)?(?:先|直接)?(?:整理(?:一下|下)?(?:成)?(?:这段|这个|我的)?(?:故事卡|故事|短文)?|(?:生成|写)(?:一下|一篇|成)?(?:故事|短文)(?:看看)?|不问了|别问了|别再问了|不用再问了|(?:其他|别的)?没(?:有)?什么要补充的了|就讲到这里)(?:了|吧|啦|就好)*[。！!\s]*$/u
 
 function error(status, message) {
   return Object.assign(new Error(message), { status })
@@ -40,8 +45,8 @@ function availableActions(session) {
   }
   if (session.phase !== 'draft') return actions[session.phase]
   return session.draft
-    ? [{ type: 'regenerate', label: '重新生成' }, { type: 'finish', label: '完成' }]
-    : [{ type: 'generate_draft', label: '生成短文' }]
+    ? [{ type: 'regenerate', label: '换一种写法' }, { type: 'finish', label: '完成' }]
+    : [{ type: 'generate_draft', label: '写故事' }]
 }
 
 function snapshot(session) {
@@ -72,12 +77,24 @@ export function createMockConversation(profile) {
     card: { title: '', event: '', action: null, result: null, feeling: null },
     draft: null,
     asked: new Set(),
+    turns: 0,
     slot: 'event',
     receipts: new Map(),
     messages: [{ role: 'guide', text: opening }],
   }
   sessions.set(id, session)
   return snapshot(session)
+}
+
+export function listMockConversations() {
+  return [...sessions.values()].reverse()
+    .filter(session => session.messages.some(entry => entry.role === 'user'))
+    .map(({ id, card, phase, draft }) => ({
+      conversation_id: id,
+      title: card.title || card.event.slice(0, 40) || '未命名故事',
+      ui_state: phase,
+      has_draft: Boolean(draft),
+    }))
 }
 
 export function getMockConversation(id) {
@@ -113,7 +130,7 @@ function review(session) {
   }
   session.phase = 'review'
   session.question = null
-  session.message = '故事卡已整理好，可以继续补充，也可以生成故事。'
+  session.message = '我先把您讲的内容整理到故事卡里了。您可以看看，想起什么再补充。'
   session.messages.push({ role: 'guide', text: session.message })
 }
 
@@ -138,8 +155,19 @@ function advance(session) {
   session.slot = nextSlot
   session.asked.add(nextSlot)
   session.message = slot ? questions[nextSlot] : '还有哪个细节是您想留下的？'
+  const hint = organizeHints[session.turns]
+  if (hint) session.message = `${session.message}\n${hint}`
   session.question = { slot: nextSlot, text: session.message }
   session.messages.push({ role: 'guide', text: session.message })
+}
+
+function splitOrganizeRequest(text) {
+  const match = organizeRequest.exec(text)
+  if (!match) return { requested: false, storyText: text }
+  return {
+    requested: true,
+    storyText: text.slice(0, match.index).replace(/[\s，。！？,!?；;]+$/u, ''),
+  }
 }
 
 function writeDraft(card) {
@@ -159,14 +187,17 @@ export function interactMock(id, input) {
   if (session.phase !== 'complete' && input.input_type === 'text') {
     if (!input.content?.trim()) throw error(422, '请先输入您想说的话。')
     const content = input.content.trim()
+    const { requested, storyText } = splitOrganizeRequest(content)
     if (session.draft) session.messages.push({ role: 'draft', text: session.draft.content })
     session.draft = null
     session.messages.push({ role: 'user', text: content })
+    session.turns += 1
     if (session.phase === 'question') {
-      collect(session, content)
-      advance(session)
+      if (storyText) collect(session, storyText)
+      if (requested || session.turns >= 8) review(session)
+      else advance(session)
     } else {
-      session.card.event += ' ' + content
+      if (storyText) session.card.event += ' ' + storyText
       review(session)
     }
   } else if (input.input_type === 'command') {
@@ -203,7 +234,9 @@ export function interactMock(id, input) {
         if (session.phase !== 'question' || !session.question) throw error(409, '当前没有可以跳过的问题。')
         session.asked.add(session.slot)
         session.messages.push({ role: 'user', text: '这题先跳过。' })
-        advance(session)
+        session.turns += 1
+        if (session.turns >= 8) review(session)
+        else advance(session)
         break
       case 'organize':
         if (session.phase !== 'question' || !session.card.event) throw error(409, '请先说一句您想分享的经历，再整理故事。')
@@ -212,25 +245,29 @@ export function interactMock(id, input) {
       case 'edit_story_card':
         if (session.phase !== 'review' || !input.payload?.story_card?.event?.trim()) throw error(409, '当前无法修改故事卡。')
         session.card = structuredClone(input.payload.story_card)
-        session.message = '故事卡已更新，请确认无误后再生成短文。'
+        session.message = '故事卡已更新，请确认无误后再写故事。'
         break
       case 'confirm_story_card':
         if (session.phase !== 'review') throw error(409, '当前无法确认故事卡。')
         session.phase = 'draft'
         session.draft = null
-        session.message = '故事卡已确认，可以生成短文。'
+        session.message = '故事卡已确认，可以写故事。'
         break
       case 'generate_draft':
       case 'regenerate':
-        if (session.phase !== 'draft') throw error(409, '当前无法生成短文。')
+        if (session.phase !== 'draft') throw error(409, '当前无法写故事。')
         session.draft = {
           content: writeDraft(session.card),
           verification: { status: 'passed', issues: [] },
         }
-        session.message = '短文已经生成，您可以重新生成或完成故事。'
+        session.message = '故事写好了，您可以换一种写法，也可以完成并保存。'
+        break
+      case 'recheck_draft':
+        if (!session.draft || !input.payload?.content?.trim()) throw error(409, '请先填写正文。')
+        session.draft = { content: input.payload.content.trim(), verification: { status: 'passed', issues: [], ai_additions: [] } }
         break
       case 'finish':
-        if (session.phase !== 'draft' || !session.draft) throw error(409, '请先生成短文。')
+        if (session.phase !== 'draft' || !session.draft) throw error(409, '请先写故事。')
         session.phase = 'complete'
         session.message = '故事已经完成。'
         break

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime
 from enum import StrEnum
 from typing import Literal, Self
 from uuid import UUID
@@ -71,17 +72,32 @@ class StoryCard(ContractModel):
 
 class VerificationStatus(StrEnum):
     PASSED = "passed"
+    NEEDS_CONFIRMATION = "needs_confirmation"
     NEEDS_REVISION = "needs_revision"
+
+
+class AIAddition(ContractModel):
+    text: str = Field(min_length=1, max_length=5000)
+    type: Literal["scene", "emotion", "action", "reflection"]
 
 
 class DraftVerification(ContractModel):
     status: VerificationStatus
+    ai_additions: list[AIAddition] = Field(default_factory=list)
     issues: list[str] = Field(default_factory=list)
 
 
 class Draft(ContractModel):
     content: str = Field(min_length=1, max_length=5000)
     verification: DraftVerification
+    confirmed_at: datetime | None = None
+
+    @property
+    def approved(self) -> bool:
+        return self.confirmed_at is not None or (
+            self.verification.status == VerificationStatus.PASSED
+            and not self.verification.ai_additions
+        )
 
 
 class AvailableAction(ContractModel):
@@ -215,6 +231,19 @@ class ConfirmStoryCardRequest(MutationRequest):
 
 class GenerateDraftRequest(MutationRequest):
     pass
+
+
+class ReviewDraftRequest(MutationRequest):
+    intent: Literal["confirm", "recheck"]
+    content: str | None = Field(default=None, min_length=1, max_length=5000)
+
+    @model_validator(mode="after")
+    def check_content(self) -> Self:
+        if self.intent == "confirm" and self.content is not None:
+            raise ValueError("confirmation cannot replace text")
+        if self.intent == "recheck" and not (self.content or "").strip():
+            raise ValueError("content required for recheck")
+        return self
 
 
 class CompleteConversationRequest(MutationRequest):

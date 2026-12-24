@@ -61,22 +61,9 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   box-shadow: 0 24px 70px #2b335133, 0 0 0 8px #ffffff, 0 0 0 10px #d7dceb;
 }
 
-.status-bar {
-  flex: none;
-  height: 30px;
-  padding: 0 24px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--ink);
-}
-.status-icons { letter-spacing: 2px; }
-
 .topbar {
   flex: none;
-  height: 52px;
+  min-height: 62px;
   padding: 0 16px 0 20px;
   display: flex;
   align-items: center;
@@ -84,7 +71,6 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   border-bottom: 1px solid var(--line);
   background: var(--surface);
 }
-.nav-title { font-size: 17px; font-weight: 650; }
 .story-brand {
   display: inline-flex;
   align-items: center;
@@ -164,10 +150,9 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   border: 0;
   background: transparent;
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--helper);
 }
-.tab.active { color: var(--primary); font-weight: 650; }
-.tab-ico { font-size: 19px; line-height: 1; }
+.tab[aria-current="page"] { color: var(--primary); font-weight: 700; background: var(--primary-soft); }
 
 .page-head { margin-bottom: 14px; }
 .page-head h1 { margin: 0 0 4px; font-size: 24px; line-height: 1.25; letter-spacing: -.02em; }
@@ -270,7 +255,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   list-style: none;
   margin: 0 0 14px;
   padding: 0;
-  max-height: 290px;
+  max-height: clamp(290px, 49dvh, 420px);
   overflow-y: auto;
   display: flex;
   flex-direction: column;
@@ -418,9 +403,6 @@ input.input-error:not([type="checkbox"]):not([type="radio"]):not([type="file"]) 
 .story-row .txt { min-width: 0; }
 .story-row b { display: block; font-size: 13px; }
 .story-row small { display: block; color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tip-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
-.tip-list li { position: relative; padding-left: 14px; font-size: 12px; color: var(--muted); }
-.tip-list li::before { content: ""; position: absolute; left: 2px; top: 8px; width: 5px; height: 5px; border-radius: 50%; background: var(--primary); }
 
 .upload-strip {
   display: flex;
@@ -545,6 +527,14 @@ input.input-error:not([type="checkbox"]):not([type="radio"]):not([type="file"]) 
 .recent-story-link { cursor: pointer; border-radius: 8px; }
 .recent-story-link:hover, .recent-story-link:focus-visible { background: var(--primary-soft); outline: none; }
 
+.story-actions { margin-top: 10px; display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.story-intro p, .empty-card p { font-size: var(--reading); line-height: 1.65; }
+.story-guide .dialog-head h2 { font-size: var(--reading); }
+.story-guide .btn { font-size: var(--helper); min-height: 46px; flex: none; }
+.story-guide .btn-primary { width: 100%; }
+.story-guide ol { padding-left: 1.5em; font-size: var(--reading); line-height: 1.65; }
+.story-guide li + li { margin-top: 12px; }
+.story-guide li::marker { color: var(--primary); font-weight: 700; }
 .card-dialog {
   width: min(100% - 30px, 340px);
   max-height: 80dvh;
@@ -607,8 +597,20 @@ input.input-error:not([type="checkbox"]):not([type="radio"]):not([type="file"]) 
 .past-story summary { color: var(--primary); cursor: pointer; }
 .transcript > li { flex-shrink: 0; }
 
-.card-prompt { display:flex; flex-wrap:wrap; gap:8px; align-items:center; justify-content:space-between; margin-bottom:12px; padding:8px 12px; border-radius:12px; background:var(--primary-soft); font-size:14px; }
-.composer-box > .chip { margin-bottom:10px; }
+.card-prompt {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 12px;
+  margin-bottom: 12px;
+  border-radius: 12px;
+  background: var(--primary-soft);
+  font-size: var(--helper);
+  line-height: 1.55;
+}
+.card-prompt span { flex-basis: 100%; }
+.card-prompt .btn { flex: 1 0 auto; }
 
 .model-toolbar {
   display: grid;
@@ -668,3 +670,42 @@ input.input-error:not([type="checkbox"]):not([type="radio"]):not([type="file"]) 
 .call-detail { padding: 0 0 12px; font-size: 11px; }
 .call-detail > p { margin: 0 0 8px; color: var(--muted); }
 .call-detail pre { max-height: 160px; margin: 4px 0 10px; padding: 8px; overflow: auto; border-radius: 8px; background: var(--bg); color: var(--ink); font: 10px/1.5 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* Reading controls for the story flow */
+.app-shell { --reading: 17px; --helper: 15px; }
+.app-shell.enlarged { --reading: 21px; --helper: 18px; }
+.app-shell[data-theme="light"] { --muted: #505b78; }
+.size-switch {
+  background: var(--primary-soft);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  padding: 0 10px;
+  min-height: 44px;
+  font-size: 16px;
+  font-weight: 650;
+  border-radius: 12px;
+}
+.size-switch[aria-pressed="true"] { border-color: var(--primary); }
+.app-shell .screen :is(.bubble, .story-inline textarea, .story-inline input, .composer-box textarea, .check-panel) {
+  font-size: var(--reading);
+  line-height: 1.8;
+}
+.app-shell .screen :is(.hint-text, .notice-line, .form-panel label, .form-panel > p, .bubble small, .chip, .btn) {
+  font-size: var(--helper);
+  line-height: 1.6;
+}
+.app-shell .screen :is(.btn, .chip) { min-height: 46px; height: auto; white-space: normal; }
+.app-shell .screen .action-row { gap: 10px; }
+.app-shell .draft-wrap textarea { padding-bottom: 12px; }
+.app-shell .char-count { position: static; display: block; text-align: right; font-size: 14px; }
+.enlarged .screen :is(.card-head h2, .draft-title, .page-desc) { font-size: var(--reading); }
+.enlarged .story-inline .action-row .btn { flex: 1 1 100%; margin-left: 0; }
+.enlarged .card-head { flex-wrap: wrap; }
+.enlarged .story-inline { padding: 12px; }
+@media (max-width: 380px) {
+  .app-shell .topbar { padding: 0 8px; }
+  .app-shell .top-actions { gap: 2px; }
+  .app-shell .story-brand { font-size: 16px; gap: 3px; letter-spacing: 0; }
+  .app-shell .story-brand svg { width: 26px; }
+  .app-shell .size-switch { padding-inline: 6px; }
+}

@@ -444,6 +444,12 @@ async def test_continuous_unified_chat_and_revision(caplog, separate) -> None:
             else:
                 assert history[-1]["role"] == "user"
                 event = history[-1]["content"]
+                if event == "让我想想":
+                    return dify_response(envelope(task, {
+                        "facts": {"title": "故乡", "event": "故乡"},
+                        "missing_slots": [], "ready_to_generate": False,
+                        "reply": "好，您慢慢想。", "safety_flag": "safe",
+                    }))
             analyze_calls = sum(1 for called_task, _ in calls if called_task is task)
             ready = analyze_calls >= 5
             data = {
@@ -478,14 +484,21 @@ async def test_continuous_unified_chat_and_revision(caplog, separate) -> None:
             nonlocal state
             state = await method(state.conversation_id, request_id=uuid4(), expected_version=state.version, **kwargs)
 
-        for i in range(4):
+        if separate:
+            await change(service.submit_turn, answer="让我想想")
+            assert state.question.text == "好，您慢慢想。"
+            assert len(calls) == 1
+        for i in range(3 if separate else 4):
             await change(service.submit_turn, answer=f"片段{i}")
             assert state.ui_state == "question"
-            assert state.question.text == "还记得什么？"
+            assert state.question.text.splitlines()[0] == "还记得什么？"
         await change(service.submit_turn, answer="南京")
         assert state.ui_state == "question"
         if separate:
-            assert state.question.text == "还记得什么？\n要我帮您先写一篇故事看看吗？"
+            assert state.question.text == (
+                "还记得什么？\n"
+                "不用每题都答。点「整理故事」就能先看故事卡，之后还能补充。"
+            )
         else:
             assert state.question is None
             assert "预计可整理成约620字" in state.message
@@ -494,8 +507,6 @@ async def test_continuous_unified_chat_and_revision(caplog, separate) -> None:
         await change(service.organize, intent="continue_chat")
         assert state.ui_state == "question"
         expected_question = "当时谁陪着您？"
-        if not separate:
-            expected_question += "\n要我帮您先写一篇故事看看吗？"
         assert state.question.text == expected_question
         assert state.story_card.event == "南京"
         await change(service.submit_turn, answer="苏州")
