@@ -1,0 +1,28 @@
+{
+  "conversation_history": [
+    {
+      "role": "assistant",
+      "content": "您想记录一段什么样的经历？"
+    },
+    {
+      "role": "user",
+      "content": "退休以后，我又开始拉那把搁了三十年的二胡。"
+    },
+    {
+      "role": "assistant",
+      "content": "重新拿起二胡的时候，有什么特别的感受吗？"
+    },
+    {
+      "role": "user",
+      "content": "就这些吧，帮我写成一个小故事。"
+    }
+  ],
+  "story_card": {
+    "title": "重新拿起二胡",
+    "event": "退休后重新开始拉搁置了三十年的二胡",
+    "action": "重新拿起二胡练习",
+    "result": null,
+    "feeling": null
+  },
+  "style": "concise_social_post"
+}

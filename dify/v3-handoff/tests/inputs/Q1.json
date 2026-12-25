@@ -1,0 +1,27 @@
+{
+  "follow_up_index": 2,
+  "conversation_history": [
+    {
+      "role": "user",
+      "content": "昨天我去游泳，到泳池一看，爸妈早就在水里了。"
+    },
+    {
+      "role": "assistant",
+      "content": "当时看到爸妈比您还早到，心里是什么感觉？"
+    },
+    {
+      "role": "user",
+      "content": "他们不让我们接送，俩人结伴坐公交去，游完又坐公交回家。"
+    }
+  ],
+  "facts": {
+    "title": "爸妈去游泳",
+    "event": "我到泳池时爸妈已经下水了。",
+    "action": "爸妈结伴坐公交去游泳，游完坐公交回家。",
+    "result": null,
+    "feeling": null
+  },
+  "missing_slots": [
+    "action"
+  ]
+}

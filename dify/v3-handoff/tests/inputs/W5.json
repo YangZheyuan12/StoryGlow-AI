@@ -1,0 +1,16 @@
+{
+  "conversation_history": [
+    {
+      "role": "user",
+      "content": "周六我带着一只走慢的旧闹钟去了修表摊。师傅拧紧一颗小螺丝，把闹钟放回我手里。我把它摆在窗台上。"
+    }
+  ],
+  "story_card": {
+    "title": "修闹钟",
+    "event": "周六去修表摊修走慢的旧闹钟",
+    "action": "师傅拧紧一颗小螺丝，把闹钟放回我手里。",
+    "result": "我把闹钟摆在窗台上。",
+    "feeling": null
+  },
+  "style": "concise_social_post"
+}

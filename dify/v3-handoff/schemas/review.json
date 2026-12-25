@@ -1,0 +1,80 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "advice": {
+      "type": "string"
+    },
+    "detail": {
+      "enum": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "type": "integer"
+    },
+    "edit": {
+      "enum": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "type": "integer"
+    },
+    "faith": {
+      "enum": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "type": "integer"
+    },
+    "flow": {
+      "enum": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "type": "integer"
+    },
+    "gate": {
+      "enum": [
+        "ok",
+        "fix"
+      ],
+      "type": "string"
+    },
+    "voice": {
+      "enum": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "type": "integer"
+    }
+  },
+  "required": [
+    "gate",
+    "faith",
+    "detail",
+    "voice",
+    "flow",
+    "edit",
+    "advice"
+  ],
+  "type": "object"
+}

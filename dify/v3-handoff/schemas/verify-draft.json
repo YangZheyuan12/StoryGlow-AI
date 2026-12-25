@@ -1,0 +1,84 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "data": {
+      "additionalProperties": false,
+      "properties": {
+        "ai_additions": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "text": {
+                "type": "string"
+              },
+              "type": {
+                "enum": [
+                  "scene",
+                  "emotion",
+                  "action",
+                  "reflection"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "text",
+              "type"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "issues": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "status": {
+          "enum": [
+            "passed",
+            "needs_confirmation",
+            "needs_revision"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "status",
+        "issues",
+        "ai_additions"
+      ],
+      "type": "object"
+    },
+    "error": {
+      "type": "null"
+    },
+    "ok": {
+      "enum": [
+        true
+      ],
+      "type": "boolean"
+    },
+    "schema_version": {
+      "enum": [
+        "1.0.0"
+      ],
+      "type": "string"
+    },
+    "task": {
+      "enum": [
+        "verify_draft"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "schema_version",
+    "task",
+    "ok",
+    "data",
+    "error"
+  ],
+  "type": "object"
+}

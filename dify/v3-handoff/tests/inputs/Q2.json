@@ -1,0 +1,19 @@
+{
+  "follow_up_index": 0,
+  "conversation_history": [
+    {
+      "role": "user",
+      "content": "小时候爸爸教我骑自行车。"
+    }
+  ],
+  "facts": {
+    "title": "学骑车",
+    "event": "小时候爸爸教我骑自行车。",
+    "action": null,
+    "result": null,
+    "feeling": null
+  },
+  "missing_slots": [
+    "action"
+  ]
+}

@@ -1,0 +1,43 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "data": {
+      "additionalProperties": false,
+      "properties": {
+        "content": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "content"
+      ],
+      "type": "object"
+    },
+    "error": {
+      "type": "null"
+    },
+    "ok": {
+      "type": "boolean"
+    },
+    "schema_version": {
+      "enum": [
+        "1.0.0"
+      ],
+      "type": "string"
+    },
+    "task": {
+      "enum": [
+        "write_draft"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "schema_version",
+    "ok",
+    "task",
+    "data",
+    "error"
+  ],
+  "type": "object"
+}
