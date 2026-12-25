@@ -301,9 +301,13 @@ const profileSaving = ref(false)
 const profileError = ref('')
 
 const activeTab = ref('design')
+const tabDirection = ref('forward')
+const tabMotion = ref(false)
 const theme = ref('light')
 const toastText = ref('')
 let toastTimer = null
+let tabMotionTimer = null
+let swipeStart = null
 
 const preferenceKey = 'story-ai.preferences.v1'
 const preferences = ref(readPreferences())
@@ -491,12 +495,51 @@ async function publishCurrent() {
 }
 
 function switchTab(tab) {
+  if (tab === activeTab.value) {
+    const behavior = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'
+    nextTick(() => { if (screen.value) screen.value.scrollTo({ top: 0, behavior }) })
+    return
+  }
+  const currentIndex = tabs.findIndex(item => item.id === activeTab.value)
+  const nextIndex = tabs.findIndex(item => item.id === tab)
+  tabDirection.value = nextIndex >= currentIndex ? 'forward' : 'backward'
+  tabMotion.value = false
   activeTab.value = tab
+  nextTick(() => {
+    tabMotion.value = true
+    window.clearTimeout(tabMotionTimer)
+    tabMotionTimer = window.setTimeout(() => { tabMotion.value = false }, 420)
+  })
   if (tab === 'profile') {
     refreshModelData()
     refreshOverview()
   }
   nextTick(() => { if (screen.value) screen.value.scrollTop = 0 })
+}
+
+function beginTabSwipe(event) {
+  if (!signedIn.value || guestDemo || event.touches.length !== 1) return
+  const blocked = event.target instanceof Element
+    ? event.target.closest('input, textarea, select, [contenteditable="true"], dialog')
+    : null
+  const touch = event.touches[0]
+  swipeStart = blocked ? null : { x: touch.clientX, y: touch.clientY }
+}
+
+function finishTabSwipe(event) {
+  if (!swipeStart || !event.changedTouches.length) return
+  const touch = event.changedTouches[0]
+  const deltaX = touch.clientX - swipeStart.x
+  const deltaY = touch.clientY - swipeStart.y
+  swipeStart = null
+  if (Math.abs(deltaX) < 70 || Math.abs(deltaX) < Math.abs(deltaY) * 1.35) return
+  const currentIndex = tabs.findIndex(item => item.id === activeTab.value)
+  const nextIndex = currentIndex + (deltaX < 0 ? 1 : -1)
+  if (tabs[nextIndex]) switchTab(tabs[nextIndex].id)
+}
+
+function cancelTabSwipe() {
+  swipeStart = null
 }
 
 function toggleTheme() {
@@ -583,6 +626,15 @@ const tabs = [
   { id: 'community', label: '社区', icon: 'M13 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z M2 20a7 6 0 0 1 14 0 M16 5a4 4 0 0 1 0 7 M18 15q4 1 4 5' },
   { id: 'profile', label: '我的', icon: 'M16 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z M4 21a8 7 0 0 1 16 0Z' },
 ]
+const activeTabIndex = computed(() => Math.max(0, tabs.findIndex(tab => tab.id === activeTab.value)))
+function tabPageClass(tab) {
+  return {
+    'tab-page': true,
+    'tab-page-active': activeTab.value === tab,
+    'tab-page-enter-forward': activeTab.value === tab && tabMotion.value && tabDirection.value === 'forward',
+    'tab-page-enter-backward': activeTab.value === tab && tabMotion.value && tabDirection.value === 'backward',
+  }
+}
 function apply(response) {
   if (state.value?.conversation_id !== response.conversation_id) {
     photoPreview.value = ''
@@ -930,12 +982,18 @@ onMounted(async () => {
         </div>
       </header>
 
-      <main ref="screen" class="screen">
+      <main
+        ref="screen"
+        class="screen"
+        @touchstart.passive="beginTabSwipe"
+        @touchend.passive="finishTabSwipe"
+        @touchcancel="cancelTabSwipe"
+      >
         <section v-if="!signedIn" class="page-inner">
           <AuthView @authenticated="onAuthenticated" @notify="notify" />
         </section>
 
-        <section v-show="signedIn && activeTab === 'design'" class="page-inner">
+        <section v-show="signedIn && activeTab === 'design'" :class="tabPageClass('design')">
           <div v-if="phase !== 'draft' && phase !== 'complete'" class="page-head">
             <div class="story-intro">
               <h1>{{ atOpening ? '今天想讲点什么？' : '说说您的故事……' }}</h1>
@@ -1005,23 +1063,25 @@ onMounted(async () => {
               <button type="button" class="btn btn-primary" :disabled="busy || !!input.trim()" @click="openCard">查看故事卡</button>
               <button type="button" class="btn btn-ghost" :disabled="busy || !!input.trim()" @click="continueChat">继续聊聊</button>
             </div>
-            <form v-if="phase === 'review' && cardOpen"  class="story-inline form-panel" @submit.prevent="confirm">
-              <div class="card-head"><h2>故事卡</h2><button class="btn btn-ghost btn-sm" type="button" :disabled="busy" @click="cardOpen = false">收起故事卡</button></div>
-              <p class="hint-text">看看有没有要补充的地方。想再说几句，就点“继续聊聊”。</p>
-              <div class="story-fields">
-                <div v-for="(field, index) in cardFields.filter(f => ['title', 'event'].includes(f.key) || state.story_card[f.key])" :key="field.key" class="story-field">
-                  <label><span class="num">{{ index + 1 }}</span>{{ field.label }}</label>
-                  <input v-if="field.key === 'title'" v-model="reviewCard[field.key]" :disabled="busy" :maxlength="index ? 1000 : 100" :required="index < 2">
-                  <textarea v-else v-model="reviewCard[field.key]" :disabled="busy" :maxlength="index ? 1000 : 100" rows="2" :required="index < 2"></textarea>
+            <Transition name="scroll-reveal">
+              <form v-if="phase === 'review' && cardOpen" class="story-inline form-panel" @submit.prevent="confirm">
+                <div class="card-head"><h2>故事卡</h2><button class="btn btn-ghost btn-sm" type="button" :disabled="busy" @click="cardOpen = false">收起故事卡</button></div>
+                <p class="hint-text">看看有没有要补充的地方。想再说几句，就点“继续聊聊”。</p>
+                <div class="story-fields">
+                  <div v-for="(field, index) in cardFields.filter(f => ['title', 'event'].includes(f.key) || state.story_card[f.key])" :key="field.key" class="story-field">
+                    <label><span class="num">{{ index + 1 }}</span>{{ field.label }}</label>
+                    <input v-if="field.key === 'title'" v-model="reviewCard[field.key]" :disabled="busy" :maxlength="index ? 1000 : 100" :required="index < 2">
+                    <textarea v-else v-model="reviewCard[field.key]" :disabled="busy" :maxlength="index ? 1000 : 100" rows="2" :required="index < 2"></textarea>
+                  </div>
                 </div>
-              </div>
-              <div class="action-row">
-                <button class="btn btn-ghost" type="button" :disabled="busy" @click="continueChat">继续聊聊</button>
-                <button class="btn btn-primary push" type="submit" :disabled="busy || !!input.trim()">写故事</button>
-              </div>
-            </form>
+                <div class="action-row">
+                  <button class="btn btn-ghost" type="button" :disabled="busy" @click="continueChat">继续聊聊</button>
+                  <button class="btn btn-primary push" type="submit" :disabled="busy || !!input.trim()">写故事</button>
+                </div>
+              </form>
+            </Transition>
 
-            <div v-else-if="phase === 'draft'" class="story-inline form-panel">
+            <div v-if="phase === 'draft'" class="story-inline form-panel">
               <div class="card-head"><h2>您的故事短文</h2></div>
               <template v-if="state?.draft">
                 <h3 v-if="draftTitle" class="draft-title">{{ draftTitle }}</h3>
@@ -1119,15 +1179,15 @@ onMounted(async () => {
           <p v-if="usingMock" class="mode">本地演示 · 请使用虚构或脱敏的故事</p>
         </section>
 
-        <section v-show="signedIn && activeTab === 'library'" class="page-inner">
+        <section v-show="signedIn && activeTab === 'library'" :class="tabPageClass('library')">
           <LibraryView v-if="signedIn && !guestDemo" :active="activeTab === 'library'" @notify="notify" :busy="busy" @deleted="onStoryDeleted" @open="openConversation" />
         </section>
 
-        <section v-show="signedIn && activeTab === 'community'" class="page-inner">
+        <section v-show="signedIn && activeTab === 'community'" :class="tabPageClass('community')">
           <CommunityView v-if="signedIn && !guestDemo" :active="activeTab === 'community'" @write="goWrite" @notify="notify" />
         </section>
 
-        <section v-if="signedIn && activeTab === 'profile'" class="page-inner">
+        <section v-if="signedIn && activeTab === 'profile'" :class="tabPageClass('profile')">
           <template v-if="editingProfile">
             <div class="page-head"><div><h1>基本信息</h1><p>请提供您的基本信息便于我们更准确地梳理。</p></div></div>
             <ProfileForm
@@ -1245,7 +1305,8 @@ onMounted(async () => {
         </footer>
       </main>
 
-      <nav v-if="signedIn && !guestDemo" class="tabbar" aria-label="主导航">
+      <nav v-if="signedIn && !guestDemo" class="tabbar" :style="{ '--tab-index': activeTabIndex }" aria-label="主导航">
+        <span class="tab-indicator" aria-hidden="true"></span>
         <button v-for="tab in tabs" :key="tab.id" type="button" class="tab"
           :aria-current="activeTab === tab.id ? 'page' : undefined" @click="switchTab(tab.id)">
           <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor"
@@ -1283,7 +1344,9 @@ onMounted(async () => {
       </dialog>
     </div>
 
-    <div v-if="toastText" class="toast">{{ toastText }}</div>
+    <Transition name="toast-pop">
+      <div v-if="toastText" class="toast" role="status" aria-live="polite">{{ toastText }}</div>
+    </Transition>
   </div>
 </template>
 

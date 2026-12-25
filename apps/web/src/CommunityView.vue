@@ -134,11 +134,6 @@ const filtered = computed(() => {
   )
 })
 
-function visibleContent(story) {
-  if (story.expanded || story.content.length <= 150) return story.content
-  return `${story.content.slice(0, 150).trimEnd()}……`
-}
-
 function spokenContent(story) {
   return `${story.title}。\n${story.content}`
 }
@@ -352,11 +347,15 @@ const notificationText = item => ({
         </div>
 
         <h2>{{ story.title }}</h2>
-        <p class="community-content">{{ visibleContent(story) }}</p>
-        <div v-if="story.imageUrls.length" class="story-images">
-          <img v-for="url in story.imageUrls" :key="url" :src="url" alt="故事配图">
+        <div class="story-copy" :class="{ expanded: story.expanded, collapsible: story.content.length > 150 }">
+          <p class="community-content">{{ story.content }}</p>
         </div>
-        <button v-if="story.content.length > 150" class="text-action" type="button" :aria-expanded="story.expanded" @click="story.expanded = !story.expanded">{{ story.expanded ? '收起' : '展开全文' }}</button>
+        <div v-if="story.imageUrls?.length" class="story-images">
+          <img v-for="url in story.imageUrls || []" :key="url" :src="url" alt="故事配图">
+        </div>
+        <button v-if="story.content.length > 150" class="text-action expand-action" type="button" :aria-expanded="story.expanded" @click="story.expanded = !story.expanded">
+          <span class="expand-icon" aria-hidden="true">⌄</span>{{ story.expanded ? '收起' : '展开全文' }}
+        </button>
 
         <div class="community-actions">
           <ReadAloud :text="spokenContent(story)" label="朗读" />
@@ -369,19 +368,21 @@ const notificationText = item => ({
           <button class="social-button" type="button" @click="shareStory(story)"><span aria-hidden="true">↗</span>分享</button>
         </div>
 
-        <section v-if="story.showComments" class="story-comments" aria-label="评论区">
-          <div v-if="story.comments.length" class="comment-list">
-            <div v-for="comment in story.comments" :key="comment.comment_id" class="comment-item">
-              <p><button type="button" @click="openProfile(comment.author_id)">{{ comment.author_name }}</button><span v-if="comment.reply_to_name"> 回复 {{ comment.reply_to_name }}</span>：{{ comment.content }}</p>
-              <div><small>{{ formatDate(comment.created_at) }}</small><button type="button" @click="replyTo(story, comment)">回复</button><button v-if="comment.mine" type="button" @click="removeComment(story, comment)">删除</button></div>
+        <Transition name="scroll-reveal">
+          <section v-if="story.showComments" class="story-comments" aria-label="评论区">
+            <div v-if="story.comments.length" class="comment-list">
+              <div v-for="comment in story.comments" :key="comment.comment_id" class="comment-item">
+                <p><button type="button" @click="openProfile(comment.author_id)">{{ comment.author_name }}</button><span v-if="comment.reply_to_name"> 回复 {{ comment.reply_to_name }}</span>：{{ comment.content }}</p>
+                <div><small>{{ formatDate(comment.created_at) }}</small><button type="button" @click="replyTo(story, comment)">回复</button><button v-if="comment.mine" type="button" @click="removeComment(story, comment)">删除</button></div>
+              </div>
             </div>
-          </div>
-          <p v-else class="hint-text">还没有评论，来留第一句话吧。</p>
-          <form class="comment-form" @submit.prevent="sendComment(story)">
-            <div v-if="story.replyTo" class="replying">回复 {{ story.replyTo.author_name }} <button type="button" @click="story.replyTo = null">取消</button></div>
-            <div><input v-model="story.commentText" maxlength="500" :placeholder="story.replyTo ? `回复 ${story.replyTo.author_name}…` : '写下您的评论…'" aria-label="评论内容"><button class="btn btn-primary btn-sm" type="submit" :disabled="story.sendingComment">{{ story.sendingComment ? '发送中…' : '发送' }}</button></div>
-          </form>
-        </section>
+            <p v-else class="hint-text">还没有评论，来留第一句话吧。</p>
+            <form class="comment-form" @submit.prevent="sendComment(story)">
+              <div v-if="story.replyTo" class="replying">回复 {{ story.replyTo.author_name }} <button type="button" @click="story.replyTo = null">取消</button></div>
+              <div><input v-model="story.commentText" maxlength="500" :placeholder="story.replyTo ? `回复 ${story.replyTo.author_name}…` : '写下您的评论…'" aria-label="评论内容"><button class="btn btn-primary btn-sm" type="submit" :disabled="story.sendingComment">{{ story.sendingComment ? '发送中…' : '发送' }}</button></div>
+            </form>
+          </section>
+        </Transition>
       </article>
 
       <button v-if="view === 'feed' && nextOffset != null" class="btn btn-ghost load-more" type="button" :disabled="loadingMore" @click="loadStories(false)">{{ loadingMore ? '加载中…' : '查看更多故事' }}</button>
