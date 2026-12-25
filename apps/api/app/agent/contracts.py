@@ -43,12 +43,19 @@ class AgentOutputEnvelope(AgentContractModel):
 
 
 class AnalyzeTurnData(AgentContractModel):
+    next_action: Literal["ask", "respond", "clarify", "review", "safety"] | None = None
     facts: StoryCard
     missing_slots: list[QuestionSlot] = Field(default_factory=list)
     ready_to_generate: bool | None = None
     estimated_draft_chars: int | None = Field(default=None, ge=0, le=5000)
     reply: str | None = Field(default=None, min_length=1, max_length=200)
     safety_flag: Literal["safe", "review"]
+
+    @model_validator(mode="after")
+    def require_direct_reply(self) -> Self:
+        if self.next_action in ("respond", "clarify") and not (self.reply or "").strip():
+            raise ValueError("respond and clarify require a reply")
+        return self
 
 
 class ComposeQuestionData(AgentContractModel):

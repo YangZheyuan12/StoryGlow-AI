@@ -495,10 +495,7 @@ async def test_continuous_unified_chat_and_revision(caplog, separate) -> None:
         await change(service.submit_turn, answer="南京")
         assert state.ui_state == "question"
         if separate:
-            assert state.question.text == (
-                "还记得什么？\n"
-                "不用每题都答。点「整理故事」就能先看故事卡，之后还能补充。"
-            )
+            assert state.question.text == "还记得什么？"
         else:
             assert state.question is None
             assert "预计可整理成约620字" in state.message

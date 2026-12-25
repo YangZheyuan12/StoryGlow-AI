@@ -298,5 +298,66 @@ test('delete a single story after confirmation', async ({ page }) => {
   await expect(page.getByRole('button', { name: /直接聊聊/ })).toBeVisible()
   await page.reload()
   await click('我的故事')
-  await expect(page.getByText(/还没有故事/)).toBeVisible()
+  const library = page.locator('section.page-inner').filter({
+    has: page.getByRole('heading', { name: '我的故事', exact: true })
+  })
+  await expect(library.getByText(/还没有故事/)).toBeVisible()
+})
+
+test('dictation preserves typed text and requires explicit sending', async ({ page }) => {
+  await page.addInitScript(() => {
+    window.SpeechRecognition = class {
+      start() {
+        window.mic = this
+        this.onstart()
+        this.onresult({ results: [[{ transcript: '去苏州' }]] })
+      }
+      stop() {
+        this.onresult({ results: [[{ transcript: '去了苏州。' }]] })
+        this.onend()
+      }
+      abort() { this.onend() }
+    }
+  })
+  await register(page, uniqueName('voice'), '小林')
+  await completeProfile(page)
+  const input = page.locator('#answerInput')
+  const button = name => page.getByRole('button', { name, exact: true })
+  await input.fill('去年我')
+  await button('语音输入').click()
+  await button('取消').click()
+  await page.evaluate(() => window.mic.stop())
+  await expect(input).toHaveValue('去年我')
+  await button('语音输入').click()
+  await button('说完了').click()
+  await button('放入输入框').click()
+  await expect(input).toHaveValue('去年我去了苏州。')
+  await button('语音输入').click()
+  await page.evaluate(() => window.mic.onerror({error:'not-allowed'}))
+  await expect(page.getByText(/请在浏览器的网站设置/)).toBeVisible()
+  await button('取消').click()
+  await expect(input).toHaveValue('去年我去了苏州。')
+  await button('发送').click()
+  await expect(input).toHaveValue('')
+})
+
+test('photo preview stays local when starting without upload', async ({ page }) => {
+  await register(page, uniqueName('photo'), '小林')
+  await page.getByLabel('60–69 岁').check()
+  await page.getByLabel('女', { exact: true }).check()
+  await page.getByRole('button', { name: '开始讲故事' }).click()
+  await page.getByRole('button', { name: /从照片开始/ }).click()
+  const png = await page.evaluate(() => document.createElement('canvas').toDataURL().split(',')[1])
+  await page.locator('.photo-start input').setInputFiles({
+    name: 'photo.png', mimeType: 'image/png', buffer: Buffer.from(png, 'base64')
+  })
+  await expect(page.getByAltText('您选中的照片')).toBeVisible()
+  const request = page.waitForRequest(r => r.method() === 'POST' && r.url().endsWith('/conversations'))
+  await page.getByRole('button', { name: /看图讲述/ }).click()
+  expect((await request).postDataJSON().photo_jpeg).toBeNull()
+  await expect(page.getByAltText('本次讲述的照片')).toBeVisible()
+  await expect(page.getByText(/看着这张照片，您最先想起/)).toBeVisible()
+  await page.locator('#answerInput').fill('去年第一次学骑车。')
+  await page.getByRole('button', { name: '发送', exact: true }).click()
+  await expect(page.locator('#answerInput')).toHaveValue('')
 })

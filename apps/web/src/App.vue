@@ -1,5 +1,7 @@
 <script setup>
 import { computed, nextTick, onMounted, ref } from 'vue'
+import PhotoStart from './PhotoStart.vue'
+import VoiceInput from './VoiceInput.vue'
 import ReadAloud from './ReadAloud.vue'
 import StoryCard from './StoryCard.vue'
 import ProfileForm from './ProfileForm.vue'
@@ -83,6 +85,7 @@ const busyMessage = ref('')
 const error = ref('')
 const notice = ref('')
 const photoGuide = ref(null)
+const photoPreview = ref('')
 const guideDialog = ref(null)
 const cardDialog = ref(null)
 const cardButton = ref(null)
@@ -361,6 +364,7 @@ async function onAuthenticated(session) {
 }
 
 async function signOut() {
+  photoPreview.value = ''
   await logout()
   clearSession()
   account.value = null
@@ -511,6 +515,7 @@ function savePreferences() {
 
 function onStoryDeleted(id) {
   if (state.value?.conversation_id === id) {
+    photoPreview.value = ''
     state.value = reviewCard.value = retryRequest.value = null
     history.value = []
     input.value = draft.value = error.value = notice.value = ''
@@ -580,6 +585,7 @@ const tabs = [
 ]
 function apply(response) {
   if (state.value?.conversation_id !== response.conversation_id) {
+    photoPreview.value = ''
     published.value = false
     input.value = ''
   }
@@ -610,10 +616,10 @@ function apply(response) {
 
 const questionText = response => response.question?.text || response.message
 
-async function start() {
+async function start(photo = null) {
   if (busy.value) return
   const pending = input.value.trim()
-  if (state.value && pending) {
+  if (!photo && state.value && pending) {
     if (phase.value === 'review' && !await saveCard()) return
     if (!await submit({ content: pending })) return
   }
@@ -621,18 +627,20 @@ async function start() {
   busyMessage.value = '准备好了，咱们从一件小事聊起…'
   error.value = notice.value = ''
   try {
-    const response = await createConversation(clientId, profile.value)
+    const response = await createConversation(clientId, profile.value, null, photo)
     input.value = draft.value = ''
     history.value = []
     retryRequest.value = null
     reviewCard.value = null
     apply(response)
     refreshOverview()
+    photoPreview.value = photo?.preview || ''
     refreshModelUsage()
     if (!history.value.length) {
       history.value = [{ role: 'guide', text: questionText(response) }]
     }
   } catch (failure) {
+    if (photo) throw failure
     error.value = failure.message
   } finally {
     busy.value = false
@@ -724,6 +732,18 @@ async function submit({ content = null, command = null, payload = null, request 
 
 function clearTextRetry() {
   if (retryRequest.value?.input_type === 'text') retryRequest.value = null
+}
+
+async function appendVoice(text) {
+  input.value += text
+  clearTextRetry()
+  await nextTick()
+  const box = answerBox.value
+  if (box) {
+    box.focus()
+    box.setSelectionRange(input.value.length, input.value.length)
+    box.scrollTop = box.scrollHeight
+  }
 }
 
 async function send() {
@@ -825,6 +845,7 @@ async function copy() {
 }
 
 function goWrite() {
+  photoPreview.value = ''
   if (busy.value) return
   state.value = reviewCard.value = retryRequest.value = null
   history.value = []
@@ -932,9 +953,9 @@ onMounted(async () => {
               <span><strong>直接聊聊</strong>想到什么就说什么，我们陪您慢慢回忆。</span>
               <span aria-hidden="true">›</span>
             </button>
-            <button type="button" class="story-choice photo-choice" aria-haspopup="dialog" @click="photoGuide.showModal()">
+            <button type="button" class="story-choice photo-choice" aria-haspopup="dialog" @click="photoGuide.open()">
               <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="9" cy="9" r="2"/><path d="m3 17 5-4 3 3 5-6 5 6"/></svg>
-              <span><strong>从照片开始 <small>功能预览</small></strong>选一张有纪念意义的照片，聊聊照片背后的故事。</span>
+              <span><strong>从照片开始</strong>选一张有纪念意义的照片，聊聊照片背后的故事。</span>
               <span aria-hidden="true">›</span>
             </button>
           </div>
@@ -964,6 +985,9 @@ onMounted(async () => {
                 type="button" :disabled="busy || !!input.trim()" @click="runAction('organize')">整理故事</button>
             </div>
             <ul v-show="phase !== 'draft'" ref="transcript"  class="transcript">
+              <li v-if="photoPreview" style="list-style:none">
+                <img :src="photoPreview" alt="本次讲述的照片" style="width:100%;max-height:180px;object-fit:contain">
+              </li>
               <li v-for="(entry, index) in visibleHistory" :key="index" class="bubble-row" :class="{ mine: entry.role === 'user' }">
                 <details v-if="entry.role === 'draft'" class="past-story"><summary>上一版短文 · 展开对照</summary>{{ entry.text }}</details>
                 <small v-else-if="entry.role === 'edit'">您修改了故事卡</small>
@@ -1052,10 +1076,8 @@ onMounted(async () => {
               <p v-if="input.trim() && phase !== 'question'" class="hint-text">请先发送，再整理或查看故事卡。</p>
               <div class="composer-heading">
                 <label for="answerInput">{{ history.length <= 1 ? '写下您想记录的事' : '您的补充' }}</label>
-                <button type="button" class="voice-preview" disabled>
-                  <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4M9 22h6"/></svg>
-                  语音输入 · 暂未开放
-                </button>
+                <VoiceInput v-if="activeTab === 'design'" :key="state.conversation_id"
+                  :disabled="busy" :remaining="5000 - input.length" @append="appendVoice" />
               </div>
               <textarea ref="answerBox" id="answerInput" :readonly="!!pendingText" @input="clearTextRetry" maxlength="5000" v-model="input" rows="3" :placeholder="history.length <= 1 ? '比如，我一直记得那一天……' : '补充细节、纠正内容，或告诉我想怎么写……'"></textarea>
               <div class="action-row">
@@ -1234,17 +1256,7 @@ onMounted(async () => {
         </button>
       </nav>
 
-      <dialog ref="photoGuide" class="card-dialog" aria-labelledby="photo-title">
-        <section class="dialog-content">
-          <h2 id="photo-title">从照片开始</h2>
-          <p>照片上传暂未开放。以后选好照片，拾光会根据画面问您一个问题，陪您回忆当时的故事。</p>
-          <p>现在也可以看着照片，写写“照片里有谁？那天发生了什么？”</p>
-          <div class="action-row">
-            <button type="button" class="btn btn-ghost" autofocus @click="photoGuide.close()">返回</button>
-            <button type="button" class="btn btn-primary push" :disabled="busy" @click="photoGuide.close(); beginTextStory()">用文字讲讲</button>
-          </div>
-        </section>
-      </dialog>
+      <PhotoStart ref="photoGuide" :begin="start" />
 
       <dialog ref="guideDialog" class="card-dialog story-guide" aria-labelledby="guide-title" @click.self="guideDialog.close()">
         <section class="dialog-content">

@@ -34,8 +34,11 @@ PostgreSQL, Dify, or network access.
 the blocking Workflow API, server-side bearer keys, a configured timeout, and bounded retries.
 Every returned JSON envelope and task payload is validated before the conversation can advance.
 `analyze_turn` receives both the answers and their question-slot labels. By default,
-`ready_to_generate=false` triggers a separate `compose_question` call unless safety review
-takes priority. Use `DIFY_WORKFLOW_MODE=three_branch` for combined analysis and questions.
+the four-branch workflow uses optional `data.next_action` (ask, respond, clarify,
+review, safety). Safety review takes priority. Without next_action, true
+`ready_to_generate` opens review. Otherwise an explicit empty missing_slots
+with reply displays that reply, while remaining cases call compose_question.
+Use `DIFY_WORKFLOW_MODE=three_branch` for combined analysis and questions.
 
 Each run starts and finishes a `workflow_runs` record through the recorder interface. Input
 summaries contain only field names and sizes, not the user's story text. A failed request or invalid

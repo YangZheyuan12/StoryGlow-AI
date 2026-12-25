@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import re
 from asyncio import Lock
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
@@ -37,6 +36,8 @@ from app.services.repositories import (
 
 DRAFT_MIN_CHARS = 500
 DRAFT_MAX_CHARS = 800
+
+
 def count_draft_characters(content: str) -> int:
     """Count visible body-text characters consistently, excluding whitespace."""
     return sum(not character.isspace() for character in content)
@@ -53,23 +54,6 @@ def estimate_draft_characters(story_card: StoryCard) -> int:
     supported_chars = sum(count_draft_characters(fact or "") for fact in facts)
     filled_fields = sum(bool(fact and fact.strip()) for fact in facts)
     return min(DRAFT_MAX_CHARS, 100 + supported_chars * 3 + filled_fields * 110)
-
-
-AUTO_PROMPT_LIMIT = 8
-ORGANIZE_HINTS = {
-    3: "想先看看，可以点「整理故事」。",
-    5: "不用每题都答。点「整理故事」就能先看故事卡，之后还能补充。",
-}
-# Only standalone requests or a final request clause. Quoted speech and
-# negative instructions must not turn a narrated event into a command.
-_ORGANIZE_REQUEST = re.compile(
-    r"(?:^|[，。！？,!?；;\n])\s*(?:好[了的]?[，, ]*)?(?:请|麻烦)?(?:你|您)?"
-    r"(?:现在|就)?(?:直接|先)?(?:帮我|给我|替我)?(?:先|直接)?"
-    r"(?:整理(?:一下|下)?(?:成)?(?:这段|这个|我的)?(?:故事卡|故事|短文)?"
-    r"|(?:生成|写)(?:一下|一篇|成)?(?:故事|短文)(?:看看)?|不问了|别问了|别再问了|不用再问了"
-    r"|(?:其他|别的)?没(?:有)?什么要补充的了|就讲到这里)"
-    r"(?:了|吧|啦|就好)*[。！!\s]*$"
-)
 
 
 def serialized_mutation[**P, R](
@@ -115,9 +99,10 @@ class ConversationService:
         profile: UserProfile | None = None,
         user_id: str | None = None,
         model_config_id: str | None = None,
+        opening: str | None = None,
     ) -> ConversationResponse:
         async with self._creation_lock:
-            return await self._create_locked(request_id, profile, user_id, model_config_id)
+            return await self._create_locked(request_id, profile, user_id, model_config_id, opening)
 
     async def _create_locked(
         self,
@@ -125,6 +110,7 @@ class ConversationService:
         profile: UserProfile | None,
         user_id: str | None,
         model_config_id: str | None,
+        opening: str | None,
     ) -> ConversationResponse:
         request_key = str(request_id)
         existing_id = self._creation_requests.get(request_key)
@@ -134,7 +120,7 @@ class ConversationService:
                 return self._to_response(existing)
 
         conversation_id = f"c_{uuid4().hex}"
-        question = await self._agent_call(
+        question = Question(slot=QuestionSlot.EVENT, text=opening) if opening else await self._agent_call(
             self._agent.opening_question(
                 conversation_id=conversation_id,
                 profile=profile,
@@ -213,8 +199,6 @@ class ConversationService:
             return cached
 
         normalized_answer = answer.strip()
-        requested, story_answer = self._split_organize_request(normalized_answer)
-
         answered_slot = (
             conversation.current_question.slot
             if conversation.current_question
@@ -227,23 +211,13 @@ class ConversationService:
         conversation.draft = None
         conversation.confirmed_story_card = None
         conversation.confirmed_version = None
-        if story_answer:
-            conversation.answers.append(story_answer)
-            conversation.answer_slots.append(answered_slot)
-
-        if requested:
-            # Analyze before recording a request-only message. Otherwise the model
-            # may mistake “帮我整理故事” for a narrated fact.
-            analysis = await self._analyze(conversation, intent="organize")
-            conversation.messages.append(
-                ConversationMessage(role=MessageRole.USER, text=normalized_answer)
-            )
-        else:
-            conversation.messages.append(
-                ConversationMessage(role=MessageRole.USER, text=normalized_answer)
-            )
-            analysis = await self._analyze(conversation)
-        await self._advance_from_analysis(conversation, analysis, requested=requested)
+        conversation.answers.append(normalized_answer)
+        conversation.answer_slots.append(answered_slot)
+        conversation.messages.append(
+            ConversationMessage(role=MessageRole.USER, text=normalized_answer)
+        )
+        analysis = await self._analyze(conversation, intent="turn")
+        await self._advance_from_analysis(conversation, analysis)
 
         return await self._commit(
             conversation,
@@ -532,7 +506,7 @@ class ConversationService:
 
     async def _advance_from_analysis(
         self, conversation: Conversation, analysis: AnalyzeTurnData, *,
-        resume: bool = False, requested: bool = False,
+        resume: bool = False,
     ) -> None:
         missing_slots = [
             slot for slot in analysis.missing_slots if slot not in conversation.skipped_slots
@@ -546,17 +520,16 @@ class ConversationService:
         if ready is None:
             ready = not missing_slots and not analysis.reply
         ready = bool(ready and estimated_chars >= DRAFT_MIN_CHARS)
-        turns = sum(message.role is MessageRole.USER for message in conversation.messages)
-        if not resume and (requested or turns >= AUTO_PROMPT_LIMIT):
-            self._move_to_review(
-                conversation,
-                analysis=analysis,
-                safety_review=analysis.safety_flag == "review",
-                paused=True,
-            )
+        action = analysis.next_action
+        safety = analysis.safety_flag == "review" or action == "safety"
+        if action in ("review", "safety"):
+            self._move_to_review(conversation, analysis=analysis, safety_review=safety)
             return
-        if not resume and (
-            analysis.safety_flag == "review" or (ready and not self._separate_questions)
+
+        # Workflows predating V3.3.1 have no next_action. Keep their established
+        # readiness behavior while letting the new workflow own all explicit decisions.
+        if action is None and not resume and (
+            safety or (ready and not self._separate_questions)
         ):
             # A complete (or sensitive) answer should never open the story card by
             # itself. Keep the composer active until the user explicitly chooses
@@ -579,37 +552,23 @@ class ConversationService:
             )
             return
 
-        # V2.3 can deliberately leave missing_slots empty when the best response
-        # is to listen or pause instead of forcing another question.
-        listen = (
-            self._separate_questions
-            and not resume
-            and analysis.ready_to_generate is False
-            and "missing_slots" in analysis.model_fields_set
-            and not analysis.missing_slots
-            and bool(analysis.reply)
-        )
-        if (
-            listen
-            and turns == 1
-            and not conversation.skipped_slots
-            and analysis.reply
-            and analysis.reply.rstrip("。！. ").endswith(("我记下了", "我记住了"))
-            and not any(mark in analysis.reply for mark in ("？", "?"))
-            and not re.search(
-                r"想想|别问|不想|先停|等一下|慢慢|记不清",
-                conversation.answers[-1],
+        # V3.2 clears missing_slots for every non-question mode. Older
+        # workflows may omit the field entirely and still expect composition.
+        direct = action in ("respond", "clarify") or (
+            action is None and (
+                not self._separate_questions or (
+                    not resume and "missing_slots" in analysis.model_fields_set
+                    and not analysis.missing_slots
+                )
             )
-        ):
-            listen = False
-
+        )
         if (
             self._separate_questions
             and self._reuse_analysis_question_for_custom_models
             and conversation.model_config_id is not None
             and not resume
             and self._is_usable_follow_up(analysis.reply)
-        ) or (listen and analysis.reply):
+        ) or (direct and analysis.reply):
             question = Question(
                 slot=next(iter(missing_slots), QuestionSlot.EVENT),
                 text=analysis.reply.strip(),
@@ -664,15 +623,10 @@ class ConversationService:
             )
         else:
             question = Question(slot=QuestionSlot.EVENT, text="还有哪个细节是您想留下的？")
-        hint = ORGANIZE_HINTS.get(turns)
-        if hint and not resume and not listen and "整理故事" not in question.text:
-            text = f"{question.text}\n{hint}"
-            if len(text) <= 200:
-                question = Question(slot=question.slot, text=text)
         conversation.ui_state = UIState.QUESTION
         if conversation.story_card:
             conversation.story_card = analysis.facts.model_copy(deep=True)
-        if not listen:
+        if not (direct and analysis.reply and self._separate_questions):
             conversation.follow_up_count += 1
         conversation.current_question = question
         conversation.message = question.text
@@ -690,31 +644,20 @@ class ConversationService:
         return candidate.endswith(("？", "?"))
 
     @staticmethod
-    def _split_organize_request(reply: str) -> tuple[bool, str]:
-        match = _ORGANIZE_REQUEST.search(reply)
-        if match is None:
-            return False, reply
-        story_text = reply[: match.start()].rstrip(" \t\r\n，。！？,!?；;")
-        return True, story_text
-
-    @staticmethod
     def _move_to_review(
         conversation: Conversation,
         *,
         analysis: AnalyzeTurnData,
         safety_review: bool = False,
-        paused: bool = False,
     ) -> None:
         conversation.story_card = analysis.facts.model_copy(deep=True)
         conversation.current_question = None
         conversation.ui_state = UIState.REVIEW
         if safety_review:
             conversation.message = "这段内容需要您特别核对，请确认故事卡中没有不适合公开的信息。"
-        elif paused:
-            conversation.message = "我先把您讲的内容整理到故事卡里了。您可以看看，想起什么再补充。"
         else:
             conversation.message = (
-                (analysis.reply if analysis.ready_to_generate else None)
+                (analysis.reply if analysis.ready_to_generate or analysis.next_action == "review" else None)
                 or "故事卡已准备好。您可以打开看看，也可以继续补充。"
             )
 
