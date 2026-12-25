@@ -122,6 +122,7 @@ async def submit_turn(
 ) -> ConversationResponse:
     return await service.submit_turn(
         conversation_id,
+        preferences=body.user_preferences,
         request_id=body.request_id,
         expected_version=body.expected_version,
         answer=body.answer,
@@ -140,6 +141,7 @@ async def skip_question(
 ) -> ConversationResponse:
     return await service.skip_question(
         conversation_id,
+        preferences=body.user_preferences,
         request_id=body.request_id,
         expected_version=body.expected_version,
     )
@@ -158,6 +160,7 @@ async def organize_conversation(
     return await service.organize(
         conversation_id,
         intent=body.intent,
+        preferences=body.user_preferences,
         request_id=body.request_id,
         expected_version=body.expected_version,
     )
@@ -238,6 +241,7 @@ async def generate_draft(
     try:
         return await service.generate_draft(
             conversation_id,
+            preferences=body.user_preferences,
             request_id=body.request_id,
             expected_version=body.expected_version,
         )

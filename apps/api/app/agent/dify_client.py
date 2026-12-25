@@ -53,6 +53,9 @@ class DifyClient:
 
         if task in self._unified_tasks:
             inputs = self._unified_inputs(task, inputs)
+        elif "user_preferences_json" in inputs:
+            # Legacy single-task apps do not declare a preferences variable.
+            inputs = {k: v for k, v in inputs.items() if k != "user_preferences_json"}
 
         for attempt in range(self._max_retries + 1):
             try:

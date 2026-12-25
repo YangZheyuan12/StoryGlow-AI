@@ -201,7 +201,25 @@ class SelectConversationModelRequest(MutationRequest):
     model_config_id: str | None = Field(default=None, min_length=1, max_length=66)
 
 
-class SubmitTurnRequest(MutationRequest):
+class StoryPreferences(ContractModel):
+    address: Literal["您", "阿姨", "昵称", "不用称呼"]
+    nickname: str | None = Field(default=None, min_length=1, max_length=60)
+    style: Literal["朴实真诚", "温暖回忆", "轻松幽默"]
+    length: Literal["100 字以内", "150 字左右", "200 字以上"]
+    polish: bool = Field(strict=True)
+
+    @model_validator(mode="after")
+    def check_nickname(self) -> Self:
+        if (self.address == "昵称") != bool(self.nickname and self.nickname.strip()):
+            raise ValueError("使用昵称时请提供昵称，其他称呼请省略昵称")
+        return self
+
+
+class WritingRequest(MutationRequest):
+    user_preferences: StoryPreferences | None = None
+
+
+class SubmitTurnRequest(WritingRequest):
     answer: str = Field(min_length=1, max_length=5000)
 
     @field_validator("answer")
@@ -213,13 +231,13 @@ class SubmitTurnRequest(MutationRequest):
         return normalized
 
 
-class OrganizeConversationRequest(MutationRequest):
+class OrganizeConversationRequest(WritingRequest):
     intent: Literal["organize", "continue_chat", "back_to_card", "continue_editing"] = (
         "organize"
     )
 
 
-class SkipQuestionRequest(MutationRequest):
+class SkipQuestionRequest(WritingRequest):
     pass
 
 
@@ -231,7 +249,7 @@ class ConfirmStoryCardRequest(MutationRequest):
     pass
 
 
-class GenerateDraftRequest(MutationRequest):
+class GenerateDraftRequest(WritingRequest):
     pass
 
 

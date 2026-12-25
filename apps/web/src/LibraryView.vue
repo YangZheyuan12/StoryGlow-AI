@@ -1,9 +1,11 @@
 <script setup>
+import StoryExport from './StoryExport.vue'
 import { ref, watch } from 'vue'
 import { deleteConversation, listMyConversations, usingMock } from './api.js'
 
 const props = defineProps({ busy: Boolean, active: { type: Boolean, default: false } })
 const emit = defineEmits(['notify', 'open', 'deleted'])
+const exporter = ref(null)
 const dialog = ref(null)
 const target = ref(null)
 const deleting = ref(false)
@@ -61,7 +63,9 @@ const stateLabel = { question: '讲述中', review: '核对中', draft: '写作�
         <h1>我的故事</h1>
         <span class="badge badge-soft">{{ loadingStories ? '加载中…' : myStories.length + ' 篇' }}</span>
       </div>
-      <p class="hint-text">已完成的故事可以随时重读，没讲完的也可以接着讲。</p>
+      <p v-if="myStories.some(story => story.ui_state === 'complete')" class="hint-text">把写好的故事编成一本回忆录，留给自己慢慢读，也可以和家人分享。</p>
+      <p v-else-if="myStories.length" class="hint-text">没讲完的故事可以接着讲。保存第一篇故事后，就能制作回忆录了。</p>
+      <StoryExport ref="exporter" :items="myStories" :busy="busy || loadingStories" @notify="emit('notify', $event)" />
       <p v-if="usingMock" class="hint-text">演示故事仅保留到刷新页面前。</p>
       <p v-if="!loadingStories && !myStories.length" class="hint-text">
         还没有故事。去「讲故事」页讲一件您记得的事吧。
@@ -76,6 +80,7 @@ const stateLabel = { question: '讲述中', review: '核对中', draft: '写作�
         <span v-else-if="story.ui_state === 'draft'" class="badge badge-soft">有草稿</span>
         <div class="story-row-actions">
           <button type="button" class="btn btn-ghost" :disabled="busy || loadingStories" @click="emit('open', story.conversation_id)">{{ ({ complete: '查看全文', draft: '查看草稿', review: '查看故事卡' })[story.ui_state] || '继续讲述' }}</button>
+          <button v-if="story.ui_state === 'complete'" type="button" class="btn btn-ghost" :disabled="busy || loadingStories" @click="exporter.open('single', story)">导出</button>
           <button class="btn btn-ghost danger" type="button" :disabled="busy || loadingStories" @click="askDelete(story)">删除</button>
         </div>
       </div>

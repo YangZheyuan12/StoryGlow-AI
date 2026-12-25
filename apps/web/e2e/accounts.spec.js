@@ -361,3 +361,52 @@ test('photo preview stays local when starting without upload', async ({ page }) 
   await page.getByRole('button', { name: '发送', exact: true }).click()
   await expect(page.locator('#answerInput')).toHaveValue('')
 })
+
+test('memoir, individual and batch exports include only completed stories', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 812 })
+  const items = ['第一篇', '第二篇', '未完成'].map((title, i) => ({
+    title, conversation_id: 'sample' + i, ui_state: i === 2 ? 'question' : 'complete',
+    updated_at: '2026-12-01T04:00:00Z',
+  }))
+  await page.route('**/me/conversations', route => route.fulfill({ json: { items } }))
+  await page.route('**/conversations/sample*', route => {
+    const s = items.find(row => route.request().url().endsWith(row.conversation_id))
+    return route.fulfill({ json: { ...s, story_card: { title: s.title },
+      draft: { content: s.title + '\n正文' + s.title }, messages: [{ role: 'user', text: '不应导出' }], actions: [] } })
+  })
+  await register(page, uniqueName('book'), '作者')
+  await completeProfile(page)
+  const click = name => page.getByRole('button', { name, exact: true }).click()
+  const download = async name => {
+    const file = page.waitForEvent('download')
+    await click(name)
+    return await file
+  }
+  await click('切换到深色模式')
+  await click('切换到浅色模式')
+  await click('通知')
+  await expect(page.getByText('还没有互动消息')).toBeVisible()
+  await click('我的')
+  await expect(page.getByText('最近故事')).toHaveCount(0)
+  await expect(page.getByTestId('export-data')).toBeVisible()
+  await click('我的故事')
+  await page.getByRole('button', { name: '导出', exact: true }).first().click()
+  const single = await download('纯文本 TXT')
+  expect(single.suggestedFilename()).toBe('第一篇.txt')
+  expect(fs.readFileSync(await single.path(), 'utf8')).not.toContain('第二篇')
+  await click('批量导出')
+  await click('全选')
+  const txt = fs.readFileSync(await (await download('纯文本 TXT')).path(), 'utf8')
+  expect(txt).toContain('正文第二篇')
+  expect(txt).not.toMatch(/未完成|不应导出/)
+  await click('制作我的回忆录')
+  await page.getByLabel('书名').fill('山海之间')
+  await click('全选')
+  await page.getByRole('button', { name: '上移' }).last().click()
+  const doc = await download('下载回忆录（Word）')
+  expect(doc.suggestedFilename()).toBe('山海之间.docx')
+  expect(fs.readFileSync(await doc.path()).subarray(0, 2).toString()).toBe('PK')
+  await page.getByRole('button', { name: '查看全文' }).first().click()
+  await click('导出故事')
+  expect((await download('Word 文档')).suggestedFilename()).toBe('第一篇.docx')
+})

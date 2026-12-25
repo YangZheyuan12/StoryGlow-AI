@@ -321,7 +321,10 @@ async def test_draft_is_written_then_verified_by_separate_workflows() -> None:
 
 
 @pytest.mark.asyncio
-async def test_unified_workflow_round_trip() -> None:
+@pytest.mark.parametrize("with_preferences", [False, True])
+async def test_unified_workflow_round_trip(with_preferences: bool) -> None:
+    prefs = {"address": "阿姨", "style": "轻松幽默", "length": "100 字以内", "polish": False}
+    context = {"user_preferences_json": json.dumps(prefs)} if with_preferences else {}
     event = "我参加了社区舞蹈课。"
     card = StoryCard(title="舞蹈课", event=event)
     calls = []
@@ -335,6 +338,10 @@ async def test_unified_workflow_round_trip() -> None:
         task = WorkflowTask(inputs["task"])
         calls.append(task)
         payload = json.loads(inputs["payload_json"])
+        if with_preferences and task != WorkflowTask.VERIFY_DRAFT:
+            assert payload["user_preferences"] == prefs
+        else:
+            assert "user_preferences" not in payload
         if task in (WorkflowTask.ANALYZE_TURN, WorkflowTask.COMPOSE_QUESTION):
             assert payload["answers"] == [event]
         else:
@@ -346,7 +353,10 @@ async def test_unified_workflow_round_trip() -> None:
             assert payload["missing_slots"] == ["action"]
             data = {"question": {"slot": "action", "text": "您做了什么？"}}
         elif task == WorkflowTask.WRITE_DRAFT:
-            assert payload["style"] == "warm_natural_story_500_to_800_chars"
+            if with_preferences:
+                assert payload["style"].startswith("轻松幽默，100 字以内")
+            else:
+                assert payload["style"] == "warm_natural_story_500_to_800_chars"
             data = {"content": event}
         else:
             assert payload["draft"] == event
@@ -366,11 +376,11 @@ async def test_unified_workflow_round_trip() -> None:
             http_client=http_client,
         )
         gateway = DifyAgentGateway(client, InMemoryWorkflowRunRecorder())
-        analysis = await gateway.analyze_turn([event], answer_slots=["event"], conversation_id="c")
+        analysis = await gateway.analyze_turn([event], answer_slots=["event"], conversation_id="c", context=context)
         await gateway.follow_up_question(
-            0, answers=[event], answer_slots=["event"], analysis=analysis, conversation_id="c"
+            0, answers=[event], answer_slots=["event"], analysis=analysis, conversation_id="c", context=context
         )
-        draft = await gateway.write_draft(analysis.facts, conversation_id="c")
+        draft = await gateway.write_draft(analysis.facts, conversation_id="c", context=context)
     assert draft.verification.status == "needs_revision"
     assert calls == list(WorkflowTask)
 

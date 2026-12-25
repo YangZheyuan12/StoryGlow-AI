@@ -106,19 +106,26 @@ async function loadStories(reset = true) {
   }
 }
 
+let notificationRequest = 0
 async function refreshNotifications() {
+  const request = ++notificationRequest
   if (usingMock) return
   try {
     const result = await listNotifications()
+    if (request !== notificationRequest) return false
     notifications.value = result.items || []
     unread.value = result.unread || 0
+    return true
   } catch (failure) {
     emit('notify', failure.message)
   }
 }
 
 watch(() => props.active, isActive => {
-  if (isActive) Promise.all([loadStories(), refreshNotifications()])
+  if (isActive) {
+    loadStories()
+    if (view.value !== 'notifications') refreshNotifications()
+  } else if (!notificationRequest) refreshNotifications()
 }, { immediate: true })
 
 const activeStories = computed(() => {
@@ -205,13 +212,19 @@ async function removeComment(story, comment) {
 
 async function openNotifications() {
   view.value = 'notifications'
-  await refreshNotifications()
-  if (unread.value) {
-    await markNotificationsRead()
+  if (await refreshNotifications() && unread.value && props.active && view.value === 'notifications') {
+    try {
+      await markNotificationsRead()
+    } catch (failure) {
+      emit('notify', failure.message)
+      return
+    }
     unread.value = 0
     notifications.value.forEach(item => { item.read = true })
   }
 }
+
+defineExpose({ openNotifications, unread })
 
 async function openProfile(userId) {
   if (usingMock) return emit('notify', '连接后端后可以查看真实个人空间。')

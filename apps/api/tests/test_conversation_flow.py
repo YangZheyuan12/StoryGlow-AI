@@ -323,3 +323,34 @@ def test_review_changes_are_versioned(client: TestClient, monkeypatch: pytest.Mo
     post("/draft/review", intent="recheck", content="第一次参加社区舞蹈队。")
     post("/complete")
     assert state["draft"]["content"] == "第一次参加社区舞蹈队。"
+
+def test_preferences_follow_each_request(client: TestClient, monkeypatch) -> None:
+    state = create_conversation(client)
+    path = "/api/v1/conversations/" + state["conversation_id"]
+    agent = client.app.state.conversation_service._agent
+    prefs = {"address": "阿姨", "style": "朴实真诚", "length": "100 字以内", "polish": False}
+    seen = []
+
+    def spy(fn):
+        async def record(*args, **kwargs):
+            seen.append(json.loads(kwargs["context"]["user_preferences_json"]))
+            return await fn(*args, **kwargs)
+        return record
+
+    for name in ("analyze_turn", "write_draft"):
+        monkeypatch.setattr(agent, name, spy(getattr(agent, name)))
+
+    for route in ["turns", "organize", "story-card/confirm", "draft", "draft"]:
+        body = request_payload(state["version"])
+        if route == "turns":
+            body["answer"] = DEMO_STORY["answers"][0]
+        if route != "story-card/confirm":
+            body["user_preferences"] = prefs
+        response = client.post(f"{path}/{route}", json=body)
+        assert response.status_code == 200, response.text
+        state = response.json()
+        if route == "draft":
+            assert seen[-1] == prefs
+            prefs = dict(prefs, length="200 字以上", polish=True)
+    assert seen[0]["polish"] is False
+    assert seen[-1]["polish"] is True

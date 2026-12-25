@@ -25,7 +25,7 @@ from app.schemas import (
     UIState,
     UserProfile,
 )
-from app.schemas.conversation import ReviewDraftRequest
+from app.schemas.conversation import ReviewDraftRequest, StoryPreferences
 from app.services.entities import Conversation, InteractionRecord
 from app.services.errors import DomainError
 from app.services.repositories import (
@@ -188,6 +188,7 @@ class ConversationService:
         request_id: UUID,
         expected_version: int,
         answer: str,
+        preferences: StoryPreferences | None = None,
     ) -> ConversationResponse:
         conversation, cached = await self._prepare_mutation(
             conversation_id,
@@ -216,8 +217,8 @@ class ConversationService:
         conversation.messages.append(
             ConversationMessage(role=MessageRole.USER, text=normalized_answer)
         )
-        analysis = await self._analyze(conversation, intent="turn")
-        await self._advance_from_analysis(conversation, analysis)
+        analysis = await self._analyze(conversation, preferences=preferences, intent="turn")
+        await self._advance_from_analysis(conversation, analysis, preferences=preferences)
 
         return await self._commit(
             conversation,
@@ -228,7 +229,8 @@ class ConversationService:
 
     @serialized_mutation
     async def skip_question(
-        self, conversation_id: str, *, request_id: UUID, expected_version: int
+        self, conversation_id: str, *, request_id: UUID, expected_version: int,
+        preferences: StoryPreferences | None = None,
     ) -> ConversationResponse:
         conversation, cached = await self._prepare_mutation(
             conversation_id,
@@ -244,8 +246,8 @@ class ConversationService:
             conversation.skipped_slots.append(skipped_slot)
         skip_message = "这题先跳过。"
         conversation.messages.append(ConversationMessage(role=MessageRole.USER, text=skip_message))
-        analysis = await self._analyze(conversation)
-        await self._advance_from_analysis(conversation, analysis)
+        analysis = await self._analyze(conversation, preferences=preferences)
+        await self._advance_from_analysis(conversation, analysis, preferences=preferences)
         return await self._commit(
             conversation,
             request_id,
@@ -261,6 +263,7 @@ class ConversationService:
         request_id: UUID,
         expected_version: int,
         intent: str = "organize",
+        preferences: StoryPreferences | None = None,
     ) -> ConversationResponse:
         origins = {
             "organize": {UIState.QUESTION},
@@ -292,7 +295,7 @@ class ConversationService:
                 ConversationMessage(role=MessageRole.GUIDE, text=conversation.message)
             )
         elif intent == "continue_chat":
-            analysis = await self._analyze(conversation, intent=intent)
+            analysis = await self._analyze(conversation, preferences=preferences, intent=intent)
             # Asking for a new prompt is not a new fact or a card edit.
             analysis = analysis.model_copy(
                 update={
@@ -301,7 +304,7 @@ class ConversationService:
                     "reply": analysis.reply if analysis.ready_to_generate is not True else None,
                 }
             )
-            await self._advance_from_analysis(conversation, analysis, resume=True)
+            await self._advance_from_analysis(conversation, analysis, preferences=preferences, resume=True)
         elif conversation.story_card is not None:
             if conversation.draft:
                 conversation.messages.append(
@@ -314,7 +317,7 @@ class ConversationService:
             conversation.ui_state = UIState.REVIEW
             conversation.message = "可以修改故事卡，或继续聊聊。"
         else:
-            analysis = await self._analyze(conversation, intent=intent)
+            analysis = await self._analyze(conversation, preferences=preferences, intent=intent)
             self._move_to_review(
                 conversation, analysis=analysis, safety_review=analysis.safety_flag == "review"
             )
@@ -370,7 +373,8 @@ class ConversationService:
 
     @serialized_mutation
     async def generate_draft(
-        self, conversation_id: str, *, request_id: UUID, expected_version: int
+        self, conversation_id: str, *, request_id: UUID, expected_version: int,
+        preferences: StoryPreferences | None = None,
     ) -> ConversationResponse:
         conversation, cached = await self._prepare_mutation(
             conversation_id,
@@ -383,7 +387,7 @@ class ConversationService:
         if conversation.confirmed_story_card is None:
             raise self._action_not_allowed(conversation, "请先确认故事卡，再写故事。")
 
-        conversation.draft = await self._write_draft(conversation)
+        conversation.draft = await self._write_draft(conversation, preferences)
         conversation.message = self._draft_message(conversation.draft)
         return await self._commit(conversation, request_id, action="generate_draft")
 
@@ -448,7 +452,7 @@ class ConversationService:
         return response
 
     @staticmethod
-    def _context(conversation: Conversation) -> dict[str, object]:
+    def _context(conversation: Conversation, preferences: StoryPreferences | None = None) -> dict[str, object]:
         # The current card carries the cumulative facts. Keep only the latest two
         # assistant/user rounds so prompts do not grow with the full conversation.
         recent_messages = conversation.messages[-4:]
@@ -462,6 +466,8 @@ class ConversationService:
         context: dict[str, object] = {
             "conversation_history_json": json.dumps(history, ensure_ascii=False),
         }
+        if preferences:
+            context["user_preferences_json"] = preferences.model_dump_json(exclude_none=True)
         if conversation.user_id and conversation.model_config_id:
             # DifyAgentGateway consumes and removes these internal fields before calling Dify.
             context["__model_user_id"] = conversation.user_id
@@ -471,7 +477,8 @@ class ConversationService:
         return context
 
     async def _analyze(
-        self, conversation: Conversation, *, intent: str = "turn"
+        self, conversation: Conversation, *, intent: str = "turn",
+        preferences: StoryPreferences | None = None,
     ) -> AnalyzeTurnData:
         # Before a card exists, all answers are still needed to build cumulative facts.
         # Once it exists, the card plus the latest two answers are sufficient context.
@@ -479,7 +486,7 @@ class ConversationService:
         return await self._agent_call(
             self._agent.analyze_turn(
                 conversation.answers[answer_start:],
-                context={**self._context(conversation), "intent": intent},
+                context={**self._context(conversation, preferences), "intent": intent},
                 answer_slots=[
                     slot.value for slot in conversation.answer_slots[answer_start:]
                 ],
@@ -488,7 +495,9 @@ class ConversationService:
             )
         )
 
-    async def _write_draft(self, conversation: Conversation) -> Draft:
+    async def _write_draft(
+        self, conversation: Conversation, preferences: StoryPreferences | None = None
+    ) -> Draft:
         if conversation.confirmed_story_card is None:
             raise self._action_not_allowed(conversation, "请先确认故事卡，再生成短文。")
 
@@ -496,7 +505,7 @@ class ConversationService:
             self._agent.write_draft(
                 conversation.confirmed_story_card,
                 context={
-                    **self._context(conversation),
+                    **self._context(conversation, preferences),
                     "__draft_target_min": DRAFT_MIN_CHARS,
                     "__draft_target_max": DRAFT_MAX_CHARS,
                 },
@@ -507,6 +516,7 @@ class ConversationService:
     async def _advance_from_analysis(
         self, conversation: Conversation, analysis: AnalyzeTurnData, *,
         resume: bool = False,
+        preferences: StoryPreferences | None = None,
     ) -> None:
         missing_slots = [
             slot for slot in analysis.missing_slots if slot not in conversation.skipped_slots
@@ -596,7 +606,7 @@ class ConversationService:
                     answer_slots=[slot.value for slot in conversation.answer_slots],
                     analysis=effective_analysis,
                     context={
-                        **self._context(conversation),
+                        **self._context(conversation, preferences),
                         "intent": "continue_chat" if resume else "turn",
                         "skipped_slots": [slot.value for slot in conversation.skipped_slots],
                     },

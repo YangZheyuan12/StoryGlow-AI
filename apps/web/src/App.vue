@@ -1,4 +1,5 @@
 <script setup>
+import StoryExport from './StoryExport.vue'
 import { computed, nextTick, onMounted, ref } from 'vue'
 import PhotoStart from './PhotoStart.vue'
 import VoiceInput from './VoiceInput.vue'
@@ -117,7 +118,6 @@ const myOverview = ref({
   recent_stories: [],
   favorite_material_ids: [],
 })
-const overviewLoading = ref(false)
 
 function applyOverview(value) {
   if (value?.stats && Array.isArray(value.recent_stories)) myOverview.value = value
@@ -125,28 +125,11 @@ function applyOverview(value) {
 
 async function refreshOverview() {
   if (guestDemo || !account.value) return
-  overviewLoading.value = true
   try {
     applyOverview(await fetchMyOverview())
   } catch (failure) {
     notify(failure.message)
-  } finally {
-    overviewLoading.value = false
   }
-}
-
-function recentStoryMeta(story) {
-  const date = story.updated_at
-    ? new Date(story.updated_at).toLocaleDateString('zh-CN', { month: 'long', day: 'numeric' })
-    : '日期未知'
-  const stateText = story.published || story.ui_state === 'complete' ? '已完成' : '草稿'
-  return `${date} · ${stateText}`
-}
-
-function recentStoryBadge(story) {
-  if (story.published) return '已发布'
-  if (story.ui_state === 'complete') return '已保存'
-  return '草稿'
 }
 
 const selectedModelName = computed(() => {
@@ -310,7 +293,9 @@ let tabMotionTimer = null
 let swipeStart = null
 
 const preferenceKey = 'story-ai.preferences.v1'
-const preferences = ref(readPreferences())
+const preferences = ref(readPreferences() ?? {
+  address: '您', style: '朴实真诚', length: '150 字左右', polish: true,
+})
 const cardFields = [
   { key: 'title', label: '标题' },
   { key: 'event', label: '发生的事' },
@@ -334,11 +319,32 @@ function readProfile() {
 }
 
 function readPreferences() {
-  try {
-    return JSON.parse(localStorage.getItem(preferenceKey)) || {}
-  } catch {
-    return {}
+  let saved
+  try { saved = JSON.parse(localStorage.getItem(preferenceKey)) } catch { return null }
+  if (!saved || typeof saved !== 'object' || Array.isArray(saved)) return null
+  return {
+    address: ['阿姨', '您名字', '不用称呼'].includes(saved.address) ? saved.address : '您',
+    style: ['温暖回忆', '轻松幽默'].includes(saved.style) ? saved.style : '朴实真诚',
+    length: ['100 字以内', '200 字以上'].includes(saved.length) ? saved.length : '150 字左右',
+    polish: saved.polish !== false,
   }
+}
+
+function requestPreferences() {
+  const saved = readPreferences()
+  if (!saved) return undefined
+  if (saved.address === '您名字') {
+    saved.address = '昵称'
+    if (account.value?.display_name) saved.nickname = account.value.display_name
+    else saved.address = '您'
+  }
+  return saved
+}
+
+const community = ref(null)
+function showNotifications() {
+  switchTab('community')
+  community.value?.openNotifications()
 }
 
 function notify(message) {
@@ -706,6 +712,7 @@ async function submit({ content = null, command = null, payload = null, request 
 
   const body = request || {
     request_id: createId(), version: state.value.version,
+    user_preferences: requestPreferences(),
     input_type: command ? 'command' : 'text', content, command, payload,
   }
   busy.value = true
@@ -976,8 +983,15 @@ onMounted(async () => {
         </div>
         <div class="top-actions">
           <button class="size-switch" type="button" aria-label="大字模式" :aria-pressed="largeText" @click="toggleTextSize">{{ largeText ? '标准字' : '大字' }}</button>
-          <button class="icon-btn" type="button" aria-label="通知" @click="notify('暂无新通知')">♢<span class="dot"></span></button>
-          <button class="icon-btn" type="button" aria-label="切换配色" @click="toggleTheme">✧</button>
+          <button v-if="signedIn && !guestDemo" class="header-tool" type="button" @click="showNotifications">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 10a7 7 0 0 1 14 0c0 5 2 5 2 7H3c0-2 2-2 2-7M10 20q2 3 4 0"/></svg>通知<span v-if="community?.unread" class="header-count">{{ community.unread > 99 ? '99+' : community.unread }}</span>
+          </button>
+          <button class="header-tool" type="button" @click="toggleTheme" :aria-label="theme === 'light' ? '切换到深色模式' : '切换到浅色模式'">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path v-if="theme === 'light'" d="M20 15A9 9 0 0 1 9 4a9 9 0 1 0 11 11Z"/>
+              <g v-else><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1"/></g>
+            </svg>{{ theme === 'light' ? '深色' : '浅色' }}
+          </button>
           <button v-if="!guestDemo" class="avatar-btn" type="button" @click="switchTab('profile')">{{ avatarText }}</button>
         </div>
       </header>
@@ -1159,6 +1173,7 @@ onMounted(async () => {
               <button v-if="can('continue_editing')" class="btn btn-ghost" type="button" :disabled="busy" @click="runAction('continue_editing')">继续修改</button>
               <button v-if="!guestDemo" class="btn btn-ghost" type="button" @click="switchTab('community')">去社区看看</button>
               <button class="btn btn-ghost" type="button" v-if="approved" @click="copy">复制故事</button>
+              <StoryExport v-if="draft && !guestDemo" :current="state" :busy="busy" @notify="notify" />
               <button
                 v-if="approved && !guestDemo && !usingMock && !published"
                 class="btn btn-ghost"
@@ -1184,7 +1199,7 @@ onMounted(async () => {
         </section>
 
         <section v-show="signedIn && activeTab === 'community'" :class="tabPageClass('community')">
-          <CommunityView v-if="signedIn && !guestDemo" :active="activeTab === 'community'" @write="goWrite" @notify="notify" />
+          <CommunityView ref="community" v-if="signedIn && !guestDemo" :active="activeTab === 'community'" @write="goWrite" @notify="notify" />
         </section>
 
         <section v-if="signedIn && activeTab === 'profile'" :class="tabPageClass('profile')">
@@ -1222,9 +1237,9 @@ onMounted(async () => {
 
             <form class="card form-panel" @submit.prevent="savePreferences">
               <div class="card-head"><h2>故事偏好</h2><span class="badge badge-soft">本机保存</span></div>
-              <p class="hint-text">写故事时会参考这些选择。</p>
+              <p class="hint-text">保存后，下次聊天或写故事时会将偏好发给助手。没有昵称时用“您”。</p>
               <label>希望助手怎样称呼您
-                <select v-model="preferences.address"><option>阿姨</option><option>您名字</option><option>不用称呼</option></select>
+                <select v-model="preferences.address"><option>您</option><option>阿姨</option><option value="您名字">用我的昵称</option><option>不用称呼</option></select>
               </label>
               <label>喜欢的文风
                 <select v-model="preferences.style"><option>朴实真诚</option><option>温暖回忆</option><option>轻松幽默</option></select>
@@ -1232,7 +1247,7 @@ onMounted(async () => {
               <label>短文篇幅
                 <select v-model="preferences.length"><option>100 字以内</option><option>150 字左右</option><option>200 字以上</option></select>
               </label>
-              <label class="check-row"><input v-model="preferences.polish" type="checkbox"><span><b>写好后自动润色措辞</b><small>只调整语句通顺度，不新增事实。</small></span></label>
+              <label class="check-row"><input v-model="preferences.polish" type="checkbox"><span><b>写好后自动润色措辞</b></span></label>
               <button class="btn btn-primary" type="submit">保存偏好</button>
             </form>
 
@@ -1275,23 +1290,6 @@ onMounted(async () => {
               </form>
             </div>
 
-            <div class="card side-card">
-              <div class="card-head"><h2>最近故事</h2><button class="btn btn-ghost btn-sm" type="button" @click="goWrite">去写新故事</button></div>
-              <p v-if="overviewLoading" class="hint-text">正在读取您的故事…</p>
-              <p v-else-if="!myOverview.recent_stories.length" class="hint-text">还没有故事，去讲一件您记得的事吧。</p>
-              <div
-                v-for="story in myOverview.recent_stories"
-                :key="story.conversation_id"
-                class="recent-row recent-story-link"
-                role="button"
-                tabindex="0"
-                @click="openConversation(story.conversation_id)"
-                @keydown.enter="openConversation(story.conversation_id)"
-              >
-                <div><b>{{ story.title }}</b><small>{{ recentStoryMeta(story) }}</small></div>
-                <span class="badge" :class="story.published ? 'badge-mint' : 'badge-soft'">{{ recentStoryBadge(story) }}</span>
-              </div>
-            </div>
             <p class="mode">接口契约：{{ apiContract }} · {{ usingMock ? '本地演示' : '已连接后端' }}</p>
           </template>
         </section>
