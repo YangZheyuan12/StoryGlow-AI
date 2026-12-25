@@ -103,15 +103,17 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   line-height: 1;
 }
 .icon-btn:hover { background: var(--primary-soft); }
-.icon-btn .dot {
-  position: absolute;
-  top: 6px;
-  right: 7px;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--accent);
+.header-tool {
+  display: grid; justify-items: center; align-content: center; gap: 2px;
+  min-height: 48px; min-width: 44px; padding: 2px; border: 0; border-radius: 10px;
+  background: transparent; color: var(--ink); font-size: 14px; font-weight: 600;
 }
+.header-tool:hover { background: var(--primary-soft); }
+.header-tool svg { width: 21px; height: 21px; stroke: currentColor; fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.header-tool { position: relative; }
+.header-count { position: absolute; top: 0; right: -2px; min-width: 17px; padding: 1px 3px; border-radius: 12px; color: white; background: #b63827; font-size: 12px; }
+@media (max-width: 359px) { .top-actions .avatar-btn { display: none; } }
+
 .avatar-btn {
   width: 32px;
   height: 32px;

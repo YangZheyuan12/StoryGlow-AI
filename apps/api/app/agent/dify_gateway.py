@@ -159,6 +159,9 @@ class DifyAgentGateway:
         target_min = int(context_inputs.pop("__draft_target_min", 500))
         target_max = int(context_inputs.pop("__draft_target_max", 800))
         style = f"warm_natural_story_{target_min}_to_{target_max}_chars"
+        if "user_preferences_json" in context_inputs and self._client.is_unified(WorkflowTask.WRITE_DRAFT):
+            prefs = json.loads(str(context_inputs["user_preferences_json"]))
+            style = f"{prefs['style']}，{prefs['length']}。以用户本轮明确要求为准。"
         written = await self._execute(
             task=WorkflowTask.WRITE_DRAFT,
             conversation_id=conversation_id,
@@ -185,6 +188,7 @@ class DifyAgentGateway:
         context_inputs = dict(context or {})
         context_inputs.pop("__draft_target_min", None)
         context_inputs.pop("__draft_target_max", None)
+        context_inputs.pop("user_preferences_json", None)
         verified = await self._execute(
             task=WorkflowTask.VERIFY_DRAFT,
             conversation_id=conversation_id,

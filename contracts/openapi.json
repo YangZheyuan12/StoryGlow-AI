@@ -825,6 +825,16 @@
             "format": "uuid",
             "title": "Request Id",
             "type": "string"
+          },
+          "user_preferences": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StoryPreferences"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -1455,6 +1465,16 @@
             "format": "uuid",
             "title": "Request Id",
             "type": "string"
+          },
+          "user_preferences": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StoryPreferences"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -1841,6 +1861,16 @@
             "format": "uuid",
             "title": "Request Id",
             "type": "string"
+          },
+          "user_preferences": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StoryPreferences"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -2083,6 +2113,64 @@
         "title": "StoryLikeResponse",
         "type": "object"
       },
+      "StoryPreferences": {
+        "additionalProperties": false,
+        "properties": {
+          "address": {
+            "enum": [
+              "您",
+              "阿姨",
+              "昵称",
+              "不用称呼"
+            ],
+            "title": "Address",
+            "type": "string"
+          },
+          "length": {
+            "enum": [
+              "100 字以内",
+              "150 字左右",
+              "200 字以上"
+            ],
+            "title": "Length",
+            "type": "string"
+          },
+          "nickname": {
+            "anyOf": [
+              {
+                "maxLength": 60,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nickname"
+          },
+          "polish": {
+            "title": "Polish",
+            "type": "boolean"
+          },
+          "style": {
+            "enum": [
+              "朴实真诚",
+              "温暖回忆",
+              "轻松幽默"
+            ],
+            "title": "Style",
+            "type": "string"
+          }
+        },
+        "required": [
+          "address",
+          "style",
+          "length",
+          "polish"
+        ],
+        "title": "StoryPreferences",
+        "type": "object"
+      },
       "SubmitTurnRequest": {
         "additionalProperties": false,
         "properties": {
@@ -2101,6 +2189,16 @@
             "format": "uuid",
             "title": "Request Id",
             "type": "string"
+          },
+          "user_preferences": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StoryPreferences"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [

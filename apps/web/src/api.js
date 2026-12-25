@@ -164,6 +164,10 @@ export async function interact(id, input) {
 
   const conversationPath = `${path}/${encodeURIComponent(id)}`
   const body = mutationBody(input)
+  if (input.user_preferences && (input.input_type === 'text' ||
+      ['skip', 'continue_chat', 'organize', 'generate_draft', 'regenerate'].includes(input.command))) {
+    body.user_preferences = input.user_preferences
+  }
   if (input.input_type === 'text') {
     return request(`${conversationPath}/turns`, 'POST', { ...body, answer: input.content })
   }
