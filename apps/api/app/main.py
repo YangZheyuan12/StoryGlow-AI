@@ -32,9 +32,11 @@ from app.services.accounts import (
 )
 from app.services.conversation import ConversationService
 from app.services.model_configs import (
+    SYSTEM_MODEL_CONFIG_ID,
     InMemoryModelConfigRepository,
     ModelConfigRepository,
     ModelConfigService,
+    RuntimeModelConfig,
 )
 from app.services.model_proxy import ModelProxyService, ModelRunTokenCodec
 from app.services.model_runs import (
@@ -64,6 +66,25 @@ def create_app(
     conversation_repository: ConversationRepository | None = None
     model_config_repository: ModelConfigRepository | None = None
     model_run_repository: ModelRunRepository | None = None
+    if (
+        configured_settings.system_model_configured
+        and not configured_settings.system_model_enabled
+    ):
+        raise RuntimeError(
+            "When SYSTEM_MODEL_API_KEY is set, SYSTEM_MODEL_API_URL must use HTTPS and SYSTEM_MODEL_NAME must be configured"
+        )
+    server_model_runtime = (
+        RuntimeModelConfig(
+            model_config_id=SYSTEM_MODEL_CONFIG_ID,
+            base_url=configured_settings.system_model_api_url.rstrip("/"),
+            api_key=configured_settings.system_model_api_key,
+            model_name=configured_settings.system_model_name,
+            json_mode=configured_settings.system_model_json_mode,
+            timeout_seconds=configured_settings.system_model_timeout_seconds,
+        )
+        if configured_settings.system_model_enabled
+        else None
+    )
     token_codec = ModelRunTokenCodec(
         configured_settings.model_proxy_signing_key,
         ttl_seconds=configured_settings.model_proxy_token_ttl_seconds,
@@ -73,6 +94,10 @@ def create_app(
     ) < 32:
         raise RuntimeError(
             "MODEL_PROXY_ENABLED=true requires MODEL_PROXY_SIGNING_KEY of at least 32 bytes"
+        )
+    if server_model_runtime is not None and not configured_settings.model_proxy_enabled:
+        raise RuntimeError(
+            "SYSTEM_MODEL_* requires MODEL_PROXY_ENABLED=true so Dify can use the shared model"
         )
 
     if conversation_service is None:
@@ -151,6 +176,9 @@ def create_app(
             reuse_analysis_question_for_custom_models=(
                 configured_settings.reuse_analysis_question_for_custom_models
             ),
+            system_model_config_id=(
+                SYSTEM_MODEL_CONFIG_ID if server_model_runtime is not None else None
+            ),
         )
 
     if account_service is None:
@@ -168,6 +196,8 @@ def create_app(
         model_config_service = ModelConfigService(
             model_config_repository or InMemoryModelConfigRepository(),
             encryption_key=configured_settings.model_config_encryption_key,
+            server_runtime=server_model_runtime,
+            user_models_enabled=False,
             allowed_urls=(
                 frozenset(url.strip().rstrip("/") for url in configured_settings.model_provider_urls.split(",")
                           if url.strip().startswith("https://"))

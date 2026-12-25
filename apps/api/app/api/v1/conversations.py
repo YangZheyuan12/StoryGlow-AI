@@ -4,12 +4,10 @@ from fastapi import APIRouter, Depends, Request, status
 
 from app.api.dependencies import (
     CurrentUser,
-    DeviceHeader,
     OwnedConversation,
     conversation_user,
     get_conversation_service,
     get_model_config_service,
-    get_quota_service,
 )
 from app.api.responses import (
     CONVERSATION_ERROR_RESPONSES,
@@ -33,7 +31,6 @@ from app.services.conversation import ConversationService
 from app.services.entities import User
 from app.services.model_configs import ModelConfigService
 from app.services.photo import photo_opening
-from app.services.quota import QuotaService
 
 router = APIRouter(prefix="/conversations", tags=["conversations"])
 Service = Annotated[ConversationService, Depends(get_conversation_service)]
@@ -225,31 +222,13 @@ async def generate_draft(
     conversation_id: OwnedConversation,
     body: GenerateDraftRequest,
     service: Service,
-    quota: Annotated[QuotaService, Depends(get_quota_service)],
-    user: Annotated[User | None, Depends(conversation_user)],
-    device_header: DeviceHeader = None,
 ) -> ConversationResponse:
-    # The first draft of a conversation uses the free allowance; regenerating it is free.
-    reserved = False
-    if quota.enabled and not (user and user.is_admin) and (await service.get(conversation_id)).draft is None:
-        device_id = quota.validate_device_id(device_header)
-        reserved = await quota.reserve(
-            device_id=device_id,
-            user_id=user.user_id if user else None,
-            conversation_id=conversation_id,
-        )
-    try:
-        return await service.generate_draft(
-            conversation_id,
-            preferences=body.user_preferences,
-            request_id=body.request_id,
-            expected_version=body.expected_version,
-        )
-    except BaseException:
-        # A failed or rejected generation must not burn the user's only free attempt.
-        if reserved:
-            await quota.release(conversation_id)
-        raise
+    return await service.generate_draft(
+        conversation_id,
+        preferences=body.user_preferences,
+        request_id=body.request_id,
+        expected_version=body.expected_version,
+    )
 
 
 @router.post(

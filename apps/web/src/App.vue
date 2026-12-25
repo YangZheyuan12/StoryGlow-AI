@@ -9,28 +9,18 @@ import ProfileForm from './ProfileForm.vue'
 import LibraryView from './LibraryView.vue'
 import CommunityView from './CommunityView.vue'
 import AuthView from './AuthView.vue'
-import ModelSettings from './ModelSettings.vue'
 import {
   apiContract,
-  createModel,
   createConversation,
-  deleteModel,
   getConversation,
   interact,
   deleteAccount,
   exportMyData,
   fetchMe,
   fetchMyOverview,
-  fetchModelUsage,
-  fetchQuota,
-  listModels,
   logout,
   publishStory,
-  selectConversationModel,
-  setDefaultModel,
-  testModel,
   updateMe,
-  updateModel,
   guestDemo,
   usingMock,
 } from './api.js'
@@ -106,13 +96,6 @@ const profileSummary = computed(() => {
   return details.filter(Boolean).join(' · ') || '还没有填写职业、城市和爱好'
 })
 const published = ref(false)
-const quota = ref(null)
-const modelConfigs = ref([])
-const modelUsage = ref(null)
-const accountModelUsage = ref(null)
-const modelsLoading = ref(false)
-const modelSaving = ref(false)
-const modelFeedback = ref('')
 const myOverview = ref({
   stats: { stories_written: 0, material_favorites: 0, likes_received: 0 },
   recent_stories: [],
@@ -132,147 +115,18 @@ async function refreshOverview() {
   }
 }
 
-const selectedModelName = computed(() => {
-  if (!state.value?.model_config_id) return '系统模型（Dify）'
-  return modelConfigs.value.find(
-    item => item.model_config_id === state.value.model_config_id,
-  )?.display_name || '已删除或不可用的模型'
-})
-
-function formatTokens(value) {
-  return Number(value || 0).toLocaleString('zh-CN')
+function recentStoryMeta(story) {
+  const date = story.updated_at
+    ? new Date(story.updated_at).toLocaleDateString('zh-CN', { month: 'long', day: 'numeric' })
+    : '日期未知'
+  const stateText = story.published || story.ui_state === 'complete' ? '已完成' : '草稿'
+  return `${date} · ${stateText}`
 }
 
-async function refreshModels() {
-  if (usingMock || guestDemo || !account.value) return
-  modelsLoading.value = true
-  try {
-    modelConfigs.value = (await listModels()).items || []
-  } catch (failure) {
-    modelFeedback.value = failure.message
-  } finally {
-    modelsLoading.value = false
-  }
-}
-
-async function refreshModelUsage() {
-  if (usingMock || guestDemo || !account.value) return
-  try {
-    const conversationId = state.value?.conversation_id || null
-    const [conversationUsage, accountUsage] = await Promise.all([
-      fetchModelUsage(conversationId),
-      conversationId ? fetchModelUsage(null) : Promise.resolve(null),
-    ])
-    modelUsage.value = conversationUsage
-    accountModelUsage.value = accountUsage
-      ? { ...accountUsage, conversation: conversationUsage.conversation }
-      : conversationUsage
-  } catch (failure) {
-    modelFeedback.value = failure.message
-  }
-}
-
-async function refreshModelData() {
-  await Promise.all([refreshModels(), refreshModelUsage()])
-}
-
-async function refreshQuota() {
-  if (guestDemo || !account.value) return
-  try {
-    quota.value = await fetchQuota()
-  } catch {
-    quota.value = null
-  }
-}
-
-async function saveModelConfig({ modelConfigId, payload }) {
-  modelSaving.value = true
-  modelFeedback.value = ''
-  try {
-    if (modelConfigId) await updateModel(modelConfigId, payload)
-    else await createModel({ ...payload, api_key: payload.api_key })
-    await refreshModels()
-    modelFeedback.value = modelConfigId ? '模型配置已更新。' : '模型配置已保存。'
-  } catch (failure) {
-    modelFeedback.value = `保存失败：${failure.message}`
-  } finally {
-    modelSaving.value = false
-  }
-}
-
-async function removeModelConfig(modelConfigId) {
-  modelSaving.value = true
-  modelFeedback.value = ''
-  try {
-    if (state.value?.model_config_id === modelConfigId && phase.value !== 'complete') {
-      apply(await selectConversationModel(
-        state.value.conversation_id,
-        state.value.version,
-        null,
-      ))
-    }
-    await deleteModel(modelConfigId)
-    await refreshModelData()
-    modelFeedback.value = '模型配置已删除，故事内容未受影响。'
-  } catch (failure) {
-    modelFeedback.value = `删除失败：${failure.message}`
-  } finally {
-    modelSaving.value = false
-  }
-}
-
-async function makeDefaultModel(modelConfigId) {
-  modelSaving.value = true
-  modelFeedback.value = ''
-  try {
-    await setDefaultModel(modelConfigId)
-    await refreshModels()
-    modelFeedback.value = '已设为新故事的默认模型。'
-  } catch (failure) {
-    modelFeedback.value = `设置失败：${failure.message}`
-  } finally {
-    modelSaving.value = false
-  }
-}
-
-async function runModelTest(modelConfigId) {
-  modelSaving.value = true
-  modelFeedback.value = '正在测试模型连接…'
-  try {
-    const result = await testModel(modelConfigId)
-    modelFeedback.value = `${result.message} 用量 ${formatTokens(result.total_tokens)} tokens，耗时 ${result.duration_ms} ms。`
-  } catch (failure) {
-    modelFeedback.value = `连接测试失败：${failure.message}`
-  } finally {
-    modelSaving.value = false
-  }
-}
-
-async function changeConversationModel(event) {
-  if (!state.value || busy.value) return
-  const previous = state.value.model_config_id || ''
-  const next = event.target.value || null
-  busy.value = true
-  busyMessage.value = '正在切换本故事使用的模型…'
-  error.value = ''
-  try {
-    apply(await selectConversationModel(
-      state.value.conversation_id,
-      state.value.version,
-      next,
-    ))
-    notify(`本故事已切换为${selectedModelName.value}`)
-    await refreshModelUsage()
-  } catch (failure) {
-    event.target.value = previous
-    error.value = failure.message
-    if (failure.status === 409) {
-      try { apply(await getConversation(state.value.conversation_id)) } catch { /* keep error */ }
-    }
-  } finally {
-    busy.value = false
-    busyMessage.value = ''
-  }
+function recentStoryBadge(story) {
+  if (story.published) return '已发布'
+  if (story.ui_state === 'complete') return '已保存'
+  return '草稿'
 }
 
 const profileKey = 'story-ai.profile.v1'
@@ -355,8 +209,6 @@ function notify(message) {
 
 async function onAuthenticated(session) {
   account.value = session.user
-  refreshModelData()
-  refreshQuota()
   refreshOverview()
   saveUser(session.user)
   if (session.user.profile) {
@@ -384,10 +236,6 @@ async function signOut() {
   state.value = null
   history.value = []
   published.value = false
-  modelConfigs.value = []
-  modelUsage.value = null
-  accountModelUsage.value = null
-  quota.value = null
   applyOverview({
     stats: { stories_written: 0, material_favorites: 0, likes_received: 0 },
     recent_stories: [],
@@ -405,8 +253,6 @@ async function openConversation(conversationId) {
   try {
     apply(await getConversation(conversationId))
     cardOpen.value = phase.value === 'review'
-    refreshQuota()
-    refreshModelUsage()
     if (!history.value.length && state.value?.ui_state === 'question') {
       history.value = [{ role: 'guide', text: questionText(state.value) }]
     }
@@ -464,10 +310,6 @@ async function confirmDelete() {
     state.value = null
     history.value = []
     published.value = false
-    modelConfigs.value = []
-    modelUsage.value = null
-    accountModelUsage.value = null
-    quota.value = null
     applyOverview({
       stats: { stories_written: 0, material_favorites: 0, likes_received: 0 },
       recent_stories: [],
@@ -517,7 +359,6 @@ function switchTab(tab) {
     tabMotionTimer = window.setTimeout(() => { tabMotion.value = false }, 420)
   })
   if (tab === 'profile') {
-    refreshModelData()
     refreshOverview()
   }
   nextTick(() => { if (screen.value) screen.value.scrollTop = 0 })
@@ -571,7 +412,6 @@ function onStoryDeleted(id) {
     published.value = cardOpen.value = editingDraft.value = false
     try { sessionStorage.removeItem(conversationKey) } catch { /* storage disabled */ }
   }
-  refreshModelUsage()
   refreshOverview()
 }
 
@@ -693,7 +533,6 @@ async function start(photo = null) {
     apply(response)
     refreshOverview()
     photoPreview.value = photo?.preview || ''
-    refreshModelUsage()
     if (!history.value.length) {
       history.value = [{ role: 'guide', text: questionText(response) }]
     }
@@ -750,8 +589,6 @@ async function submit({ content = null, command = null, payload = null, request 
       }
     }
     apply(response)
-    if (response.draft) refreshQuota()
-    refreshModelUsage()
     cardOpen.value = response.ui_state === 'review' && ['organize', 'back_to_card', 'edit_story_card'].includes(body.command)
     await nextTick()
     if (['continue_chat', 'continue_editing'].includes(body.command)) answerBox.value?.focus()
@@ -958,8 +795,6 @@ onMounted(async () => {
     editingProfile.value = false
   }
   if (signedIn.value) {
-    refreshModelData()
-    refreshQuota()
     refreshOverview()
   }
   if (guestDemo || (profile.value && signedIn.value)) restoreConversation()
@@ -1030,24 +865,6 @@ onMounted(async () => {
               <span><strong>从照片开始</strong>选一张有纪念意义的照片，聊聊照片背后的故事。</span>
               <span aria-hidden="true">›</span>
             </button>
-          </div>
-
-          <p v-if="state && quota && !quota.unlimited" class="mode" data-testid="quota">
-            免费写故事还剩 {{ quota.remaining }} / {{ quota.limit }} 次（每篇只计一次，换写法不另计）
-          </p>
-
-          <div v-if="!usingMock && !guestDemo && state && phase !== 'complete'" class="model-toolbar" data-testid="story-model-picker">
-            <label>本故事使用模型
-              <select :value="state.model_config_id || ''" :disabled="busy || phase === 'complete'" @change="changeConversationModel">
-                <option value="">系统模型（Dify）</option>
-                <option v-for="model in modelConfigs.filter(item => item.enabled)" :key="model.model_config_id" :value="model.model_config_id">{{ model.display_name }} · {{ model.model_name }}</option>
-              </select>
-            </label>
-            <div class="story-usage" aria-label="当前模型用量">
-              <span><b>{{ formatTokens(modelUsage?.items?.[0]?.total_tokens) }}</b> 最近调用</span>
-              <span><b>{{ formatTokens(modelUsage?.conversation?.total_tokens) }}</b> 本故事</span>
-              <span><b>{{ formatTokens(modelUsage?.account?.total_tokens) }}</b> 账号累计</span>
-            </div>
           </div>
 
           <div v-if="state && phase !== 'complete'" class="card">
@@ -1250,20 +1067,6 @@ onMounted(async () => {
               <label class="check-row"><input v-model="preferences.polish" type="checkbox"><span><b>写好后自动润色措辞</b></span></label>
               <button class="btn btn-primary" type="submit">保存偏好</button>
             </form>
-
-            <ModelSettings
-              v-if="!usingMock && !guestDemo"
-              :models="modelConfigs"
-              :usage="accountModelUsage"
-              :loading="modelsLoading"
-              :saving="modelSaving"
-              :feedback="modelFeedback"
-              @save="saveModelConfig"
-              @remove="removeModelConfig"
-              @set-default="makeDefaultModel"
-              @test="runModelTest"
-              @refresh="refreshModelData"
-            />
 
             <div class="card side-card">
               <div class="card-head"><h2>隐私与安全</h2></div>

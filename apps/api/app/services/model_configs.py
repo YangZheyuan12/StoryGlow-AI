@@ -20,6 +20,8 @@ from app.schemas.model_config import (
 from app.services.entities import User, UserModelConfig
 from app.services.errors import DomainError
 
+SYSTEM_MODEL_CONFIG_ID = "mc_system"
+
 
 @dataclass(frozen=True)
 class RuntimeModelConfig:
@@ -140,6 +142,8 @@ class ModelConfigService:
         *,
         encryption_key: str,
         allowed_urls: frozenset[str] | None = None,
+        server_runtime: RuntimeModelConfig | None = None,
+        user_models_enabled: bool = True,
         http_client: httpx.AsyncClient | None = None,
         http_transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
@@ -147,6 +151,8 @@ class ModelConfigService:
             raise ValueError("http_client and http_transport cannot both be supplied")
         self._repository = repository
         self._allowed_urls = allowed_urls
+        self._server_runtime = server_runtime
+        self._user_models_enabled = user_models_enabled
         self._cipher = ApiKeyCipher(encryption_key)
         self._owns_client = http_client is None
         self._http_client = http_client or httpx.AsyncClient(transport=http_transport)
@@ -157,6 +163,8 @@ class ModelConfigService:
                               message="该模型地址未获服务器允许，请联系管理员配置。")
 
     async def list(self, user: User) -> ModelConfigListResponse:
+        if not self._user_models_enabled or self._server_runtime is not None:
+            return ModelConfigListResponse(items=[])
         items = await self._repository.list_for_user(user.user_id)
         return ModelConfigListResponse(items=[self._out(item) for item in items])
 
@@ -173,6 +181,7 @@ class ModelConfigService:
         is_default: bool,
         enabled: bool,
     ) -> ModelConfigOut:
+        self._ensure_user_models_enabled()
         self._check_url(base_url)
         existing = await self._repository.list_for_user(user.user_id)
         config = UserModelConfig(
@@ -206,6 +215,7 @@ class ModelConfigService:
         is_default: bool | None = None,
         enabled: bool | None = None,
     ) -> ModelConfigOut:
+        self._ensure_user_models_enabled()
         current = await self._require(user.user_id, model_config_id)
         self._check_url(base_url or current.base_url)
         if base_url and base_url != current.base_url and not api_key:
@@ -231,10 +241,12 @@ class ModelConfigService:
         return self._out(updated)
 
     async def delete(self, user: User, model_config_id: str) -> None:
+        self._ensure_user_models_enabled()
         if not await self._repository.delete(user.user_id, model_config_id):
             raise self._not_found(model_config_id)
 
     async def set_default(self, user: User, model_config_id: str) -> ModelConfigOut:
+        self._ensure_user_models_enabled()
         config = await self._repository.set_default(user.user_id, model_config_id)
         if config is None:
             raise self._not_found(model_config_id)
@@ -242,6 +254,12 @@ class ModelConfigService:
 
     async def initial_selection(self, user: User, model_config_id: str | None) -> str | None:
         """Resolve an explicit model, or inherit the user's enabled default model."""
+        if not self._user_models_enabled or self._server_runtime is not None:
+            if model_config_id is not None:
+                self._raise_server_managed()
+            # Keep the nullable conversation foreign key empty. The shared runtime is
+            # injected into every agent call by ConversationService.
+            return None
         if model_config_id is not None:
             return await self.validate_selection(user, model_config_id)
         configs = await self._repository.list_for_user(user.user_id)
@@ -250,6 +268,10 @@ class ModelConfigService:
 
     async def validate_selection(self, user: User, model_config_id: str | None) -> str | None:
         """Ensure a conversation can only select one of its owner's enabled models."""
+        if not self._user_models_enabled or self._server_runtime is not None:
+            if model_config_id is not None:
+                self._raise_server_managed()
+            return None
         if model_config_id is None:
             return None
         config = await self._require(user.user_id, model_config_id)
@@ -265,6 +287,12 @@ class ModelConfigService:
     async def resolve_runtime(
         self, user_id: str, model_config_id: str
     ) -> RuntimeModelConfig:
+        if self._server_runtime is not None:
+            if model_config_id != self._server_runtime.model_config_id:
+                self._raise_server_managed()
+            return self._server_runtime
+        if not self._user_models_enabled:
+            raise self._unavailable()
         config = await self._require(user_id, model_config_id)
         if not config.enabled:
             raise DomainError(
@@ -286,6 +314,7 @@ class ModelConfigService:
     async def test_connection(
         self, user: User, model_config_id: str
     ) -> ModelConnectionTestResponse:
+        self._ensure_user_models_enabled()
         config = await self._require(user.user_id, model_config_id)
         self._check_url(config.base_url)
         api_key = self._decrypt(config.api_key_ciphertext)
@@ -338,6 +367,18 @@ class ModelConfigService:
         if config is None:
             raise self._not_found(model_config_id)
         return config
+
+    def _ensure_user_models_enabled(self) -> None:
+        if not self._user_models_enabled or self._server_runtime is not None:
+            self._raise_server_managed()
+
+    @staticmethod
+    def _raise_server_managed() -> None:
+        raise DomainError(
+            code=ErrorCode.ACTION_NOT_ALLOWED,
+            message="模型由云服务器统一配置，无需在账号中设置。",
+            status_code=403,
+        )
 
     def _encrypt(self, value: str) -> str:
         try:

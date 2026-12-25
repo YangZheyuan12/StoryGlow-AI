@@ -82,6 +82,7 @@ class ConversationService:
         *,
         separate_questions: bool = False,
         reuse_analysis_question_for_custom_models: bool = False,
+        system_model_config_id: str | None = None,
     ) -> None:
         self._separate_questions = separate_questions
         self._reuse_analysis_question_for_custom_models = (
@@ -89,6 +90,7 @@ class ConversationService:
         )
         self._repository = repository
         self._agent = agent
+        self._system_model_config_id = system_model_config_id
         self._creation_requests: dict[str, str] = {}
         self._creation_lock = Lock()
         self._mutation_locks: dict[str, Lock] = {}
@@ -451,8 +453,11 @@ class ConversationService:
         self._agent.story_completed(conversation_id)
         return response
 
-    @staticmethod
-    def _context(conversation: Conversation, preferences: StoryPreferences | None = None) -> dict[str, object]:
+    def _context(
+        self,
+        conversation: Conversation,
+        preferences: StoryPreferences | None = None,
+    ) -> dict[str, object]:
         # The current card carries the cumulative facts. Keep only the latest two
         # assistant/user rounds so prompts do not grow with the full conversation.
         recent_messages = conversation.messages[-4:]
@@ -468,10 +473,11 @@ class ConversationService:
         }
         if preferences:
             context["user_preferences_json"] = preferences.model_dump_json(exclude_none=True)
-        if conversation.user_id and conversation.model_config_id:
+        model_config_id = self._system_model_config_id or conversation.model_config_id
+        if conversation.user_id and model_config_id:
             # DifyAgentGateway consumes and removes these internal fields before calling Dify.
             context["__model_user_id"] = conversation.user_id
-            context["__model_config_id"] = conversation.model_config_id
+            context["__model_config_id"] = model_config_id
         if conversation.story_card:
             context["current_story_card_json"] = conversation.story_card.model_dump_json()
         return context

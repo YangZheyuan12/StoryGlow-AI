@@ -3764,22 +3764,6 @@
               "title": "Conversation Id",
               "type": "string"
             }
-          },
-          {
-            "in": "header",
-            "name": "X-Device-Id",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "X-Device-Id"
-            }
           }
         ],
         "requestBody": {
@@ -6037,24 +6021,6 @@
     "/api/v1/me/quota": {
       "get": {
         "operationId": "getMyQuota",
-        "parameters": [
-          {
-            "in": "header",
-            "name": "X-Device-Id",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "X-Device-Id"
-            }
-          }
-        ],
         "responses": {
           "200": {
             "content": {
@@ -6075,16 +6041,6 @@
               }
             },
             "description": "未登录或登录已过期"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
           }
         },
         "security": [
@@ -6092,7 +6048,7 @@
             "HTTPBearer": []
           }
         ],
-        "summary": "查看免费生成额度",
+        "summary": "查看故事生成权限",
         "tags": [
           "me"
         ]

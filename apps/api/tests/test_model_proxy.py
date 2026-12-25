@@ -15,6 +15,7 @@ from app.schemas import ModelProxyRequest
 from app.services.entities import User
 from app.services.errors import DomainError
 from app.services.model_configs import (
+    SYSTEM_MODEL_CONFIG_ID,
     InMemoryModelConfigRepository,
     ModelConfigService,
     RuntimeModelConfig,
@@ -197,6 +198,59 @@ def test_non_deepseek_provider_does_not_receive_thinking_extensions() -> None:
 
     assert "thinking" not in payload
     assert "reasoning_effort" not in payload
+
+
+def test_shared_server_model_run_does_not_require_a_user_config_foreign_key() -> None:
+    runtime = RuntimeModelConfig(
+        model_config_id=SYSTEM_MODEL_CONFIG_ID,
+        base_url="https://provider.test/v1",
+        api_key="sk-server-only",
+        model_name="shared-story-model",
+        json_mode=True,
+        timeout_seconds=60,
+    )
+    configs = ModelConfigService(
+        InMemoryModelConfigRepository(),
+        encryption_key="",
+        server_runtime=runtime,
+    )
+    runs = InMemoryModelRunRepository()
+    codec = ModelRunTokenCodec("test-signing-key-with-more-than-32-bytes")
+
+    def provider(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "id": "chatcmpl-shared",
+                "choices": [
+                    {
+                        "finish_reason": "stop",
+                        "message": {"role": "assistant", "content": '{"answer":"完成"}'},
+                    }
+                ],
+                "usage": {"prompt_tokens": 2, "completion_tokens": 1, "total_tokens": 3},
+            },
+        )
+
+    proxy = ModelProxyService(
+        configs,
+        runs,
+        codec,
+        http_transport=httpx.MockTransport(provider),
+    )
+    token = issue(codec, SYSTEM_MODEL_CONFIG_ID, "shared")
+    response = asyncio.run(
+        proxy.run(token, ModelProxyRequest.model_validate(proxy_request()))
+    )
+    stored = asyncio.run(runs.get(codec.decode(token).model_run_id))
+
+    assert response.model_name == "shared-story-model"
+    assert stored is not None
+    assert stored.model_config_id is None
+    assert stored.total_tokens == 3
+
+    asyncio.run(proxy.aclose())
+    asyncio.run(configs.aclose())
 
 
 def test_proxy_calls_selected_model_and_records_normalized_usage(proxy_api) -> None:

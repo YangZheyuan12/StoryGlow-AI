@@ -20,6 +20,36 @@ def test_analysis_question_reuse_experiment_is_opt_in(monkeypatch) -> None:
     assert Settings(_env_file=None).reuse_analysis_question_for_custom_models
 
 
+def test_shared_server_model_settings_require_all_fields_and_proxy() -> None:
+    assert Settings(_env_file=None).free_generations_per_device == 0
+    provisioned_without_key = Settings(
+        _env_file=None,
+        system_model_api_url="https://provider.test/v1",
+        system_model_name="shared-model",
+    )
+    assert not provisioned_without_key.system_model_configured
+    assert not provisioned_without_key.system_model_enabled
+    create_app(settings=provisioned_without_key)
+
+    key_without_provider = Settings(
+        _env_file=None,
+        system_model_api_key="sk-server-only",
+    )
+    assert key_without_provider.system_model_configured
+    with pytest.raises(RuntimeError, match="SYSTEM_MODEL_API_KEY is set"):
+        create_app(settings=key_without_provider)
+
+    complete = Settings(
+        _env_file=None,
+        system_model_api_url="https://provider.test/v1",
+        system_model_name="shared-model",
+        system_model_api_key="sk-server-only",
+    )
+    assert complete.system_model_enabled
+    with pytest.raises(RuntimeError, match="MODEL_PROXY_ENABLED=true"):
+        create_app(settings=complete)
+
+
 def test_memory_storage_is_the_safe_default() -> None:
     settings = Settings(_env_file=None)
 

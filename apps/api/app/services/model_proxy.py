@@ -24,7 +24,11 @@ from app.schemas import (
 )
 from app.services.entities import ModelRun
 from app.services.errors import DomainError
-from app.services.model_configs import ModelConfigService, RuntimeModelConfig
+from app.services.model_configs import (
+    SYSTEM_MODEL_CONFIG_ID,
+    ModelConfigService,
+    RuntimeModelConfig,
+)
 from app.services.model_runs import ModelRunRepository
 
 
@@ -211,7 +215,13 @@ class ModelProxyService:
             workflow_run_id=None if claims.stage else claims.workflow_run_id,
             request_id=claims.workflow_run_id if claims.stage else None,
             task=claims.task.value,
-            model_config_id=claims.model_config_id,
+            # The shared server model is not a user_model_configs row, so keep the
+            # nullable audit FK empty while retaining model_name and token usage.
+            model_config_id=(
+                None
+                if claims.model_config_id == SYSTEM_MODEL_CONFIG_ID
+                else claims.model_config_id
+            ),
             model_name=runtime.model_name,
             status="running",
             request_payload={**request.model_dump(mode="json"),

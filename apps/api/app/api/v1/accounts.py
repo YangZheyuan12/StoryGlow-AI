@@ -5,9 +5,7 @@ from fastapi import APIRouter, Depends, Path, Query, Response, status
 from app.api.dependencies import (
     Credentials,
     CurrentUser,
-    DeviceHeader,
     get_account_service,
-    get_quota_service,
 )
 from app.api.responses import UNAUTHORIZED_RESPONSE, VALIDATION_ERROR_RESPONSES
 from app.schemas import ErrorResponse
@@ -34,7 +32,6 @@ from app.schemas.account import (
     UserOut,
 )
 from app.services.accounts import AccountService
-from app.services.quota import DEVICE_ID_PATTERN, QuotaService
 
 Accounts = Annotated[AccountService, Depends(get_account_service)]
 
@@ -123,19 +120,13 @@ async def update_me(body: UpdateMeRequest, user: CurrentUser, accounts: Accounts
     "/quota",
     response_model=QuotaStatus,
     operation_id="getMyQuota",
-    summary="查看免费生成额度",
+    summary="查看故事生成权限",
     responses=UNAUTHORIZED_RESPONSE,
 )
 async def get_my_quota(
     user: CurrentUser,
-    quota: Annotated[QuotaService, Depends(get_quota_service)],
-    device_header: DeviceHeader = None,
 ) -> QuotaStatus:
-    if user.is_admin:
-        return QuotaStatus(limit=0, used=0, remaining=0, unlimited=True)
-    valid = device_header and DEVICE_ID_PATTERN.fullmatch(device_header)
-    device_id = device_header if valid else None
-    return QuotaStatus(**await quota.status(device_id=device_id, user_id=user.user_id))
+    return QuotaStatus(limit=0, used=0, remaining=0, unlimited=True)
 
 
 @me_router.get(
