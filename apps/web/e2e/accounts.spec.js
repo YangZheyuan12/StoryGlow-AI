@@ -374,3 +374,31 @@ test('memoir, individual and batch exports include only completed stories', asyn
   await click('导出故事')
   expect((await download('Word 文档')).suggestedFilename()).toBe('第一篇.docx')
 })
+
+test('ready card invites once without interrupting chat', async ({ page }) => {
+  await register(page, uniqueName('ready'), '拾光')
+  await completeProfile(page)
+  let count = 0
+  await page.route('**/conversations/*/turns', async route => {
+    const response = await route.fetch()
+    const body = await response.json()
+    count += 1
+    body.messages.at(-1).card_ready = true
+    if (count >= 2) {
+      body.messages.at(-1).card_updates = count === 3 ? 3 : 1
+      body.messages[2].card_ready = true
+      body.question = null
+    }
+    await route.fulfill({ response, json: body })
+  })
+  for (const text of ['我退休后开始在公园练太极。', '后来我带新人一起练。', '大家周六集合。']) {
+    await page.locator('#answerInput').fill(text)
+    await page.getByRole('button', { name: '发送', exact: true }).click()
+    await expect(page.getByRole('button', { name: /查看(更新后的)?故事卡/ })).toBeEnabled()
+    await expect(page.locator('#answerInput')).toBeEditable()
+    await expect(page.locator('.card-prompt')).toHaveCount(count === 2 ? 0 : 1)
+  }
+  await expect(page.getByRole('button', { name: '换个问题' })).toHaveCount(0)
+  await page.getByRole('button', { name: '查看更新后的故事卡' }).click()
+  await expect(page.getByRole('heading', { name: '故事卡', exact: true })).toBeVisible()
+})

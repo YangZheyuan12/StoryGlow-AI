@@ -42,7 +42,25 @@ class AgentOutputEnvelope(AgentContractModel):
         return self
 
 
+MaterialStatus = Literal["missing", "partial", "sufficient", "not_applicable"]
+
+
+class MaterialAssessment(AgentContractModel):
+    time: MaterialStatus
+    place: MaterialStatus
+    people: MaterialStatus
+    event: MaterialStatus
+    action: MaterialStatus
+    result: MaterialStatus
+    feeling: MaterialStatus
+
+
 class AnalyzeTurnData(AgentContractModel):
+    material_assessment: MaterialAssessment | None = None
+    assessment_reason: str | None = Field(default=None, min_length=1, max_length=200)
+    correction_feedback: str = ""
+    writing_constraints: str | None = None
+    interview_version: Literal["3.4"] | None = None
     next_action: Literal["ask", "respond", "clarify", "review", "safety"] | None = None
     facts: StoryCard
     missing_slots: list[QuestionSlot] = Field(default_factory=list)
@@ -53,13 +71,20 @@ class AnalyzeTurnData(AgentContractModel):
 
     @model_validator(mode="after")
     def require_direct_reply(self) -> Self:
+        if self.interview_version and (not self.next_action or self.ready_to_generate is None):
+            raise ValueError("V3.4 requires explicit action and readiness")
         if self.next_action in ("respond", "clarify") and not (self.reply or "").strip():
             raise ValueError("respond and clarify require a reply")
         return self
 
 
+class Acknowledgement(AgentContractModel):
+    slot: None
+    text: str = Field(min_length=1, max_length=200)
+
+
 class ComposeQuestionData(AgentContractModel):
-    question: Question
+    question: Question | Acknowledgement
 
 
 class WriteDraftData(AgentContractModel):

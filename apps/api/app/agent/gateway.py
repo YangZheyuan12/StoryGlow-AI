@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Protocol
 
-from app.agent.contracts import AnalyzeTurnData
+from app.agent.contracts import Acknowledgement, AnalyzeTurnData
 from app.schemas import Draft, Question, StoryCard, UserProfile
 
 
@@ -38,7 +38,7 @@ class AgentGateway(Protocol):
         context: dict[str, object] | None = None,
         conversation_id: str,
         profile: UserProfile | None = None,
-    ) -> Question: ...
+    ) -> Question | Acknowledgement: ...
 
     async def organize_story(self, answers: list[str], *, conversation_id: str) -> StoryCard: ...
 

@@ -10,6 +10,7 @@ from pydantic import BaseModel, ValidationError
 
 from app.agent.contracts import (
     AGENT_WORKFLOW_VERSION,
+    Acknowledgement,
     AgentOutputEnvelope,
     AnalyzeTurnData,
     ComposeQuestionData,
@@ -110,7 +111,7 @@ class DifyAgentGateway:
         context: dict[str, object] | None = None,
         conversation_id: str,
         profile: UserProfile | None = None,
-    ) -> Question:
+    ) -> Question | Acknowledgement:
         data = await self._execute(
             task=WorkflowTask.COMPOSE_QUESTION,
             conversation_id=conversation_id,
@@ -266,6 +267,8 @@ class DifyAgentGateway:
                 and not await self._proxy_succeeded(token)
             ):
                 raise DifyOutputError("proxy_unused", "Workflow did not use selected model")
+            if task == WorkflowTask.COMPOSE_QUESTION and raw_output.get("ok") is True:
+                raw_output.setdefault("error", None)
             envelope = AgentOutputEnvelope.model_validate(raw_output)
             if envelope.task is not task:
                 raise DifyOutputError("task_mismatch", "Dify returned the wrong task output")

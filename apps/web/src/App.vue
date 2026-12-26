@@ -148,14 +148,17 @@ let swipeStart = null
 
 const preferenceKey = 'story-ai.preferences.v1'
 const preferences = ref(readPreferences() ?? {
-  address: '您', style: '朴实真诚', length: '150 字左右', polish: true,
+  style: '朴实真诚', length: '500 字左右', polish: true,
 })
 const cardFields = [
   { key: 'title', label: '标题' },
-  { key: 'event', label: '发生的事' },
-  { key: 'action', label: '您做了什么' },
+  { key: 'time', label: '什么时候' },
+  { key: 'place', label: '在哪里' },
+  { key: 'people', label: '有哪些人' },
+  { key: 'event', label: '发生了什么' },
+  { key: 'action', label: '事情的经过' },
   { key: 'result', label: '后来怎么样' },
-  { key: 'feeling', label: '您的感受' },
+  { key: 'feeling', label: '感受和想法' },
 ]
 const answerBox = ref(null)
 const cardOpen = ref(false)
@@ -177,9 +180,8 @@ function readPreferences() {
   try { saved = JSON.parse(localStorage.getItem(preferenceKey)) } catch { return null }
   if (!saved || typeof saved !== 'object' || Array.isArray(saved)) return null
   return {
-    address: ['阿姨', '您名字', '不用称呼'].includes(saved.address) ? saved.address : '您',
     style: ['温暖回忆', '轻松幽默'].includes(saved.style) ? saved.style : '朴实真诚',
-    length: ['100 字以内', '200 字以上'].includes(saved.length) ? saved.length : '150 字左右',
+    length: ['100 字以内', '150 字左右', '200 字以上', '300 字左右', '500 字左右', '800 字左右'].includes(saved.length) ? saved.length : '500 字左右',
     polish: saved.polish !== false,
   }
 }
@@ -187,11 +189,7 @@ function readPreferences() {
 function requestPreferences() {
   const saved = readPreferences()
   if (!saved) return undefined
-  if (saved.address === '您名字') {
-    saved.address = '昵称'
-    if (account.value?.display_name) saved.nickname = account.value.display_name
-    else saved.address = '您'
-  }
+  saved.address = '您'
   return saved
 }
 
@@ -456,6 +454,10 @@ async function saveProfile(value, remember, displayName) {
 }
 
 const phase = computed(() => state.value?.ui_state)
+const cardReady = computed(() => phase.value === 'question' && state.value?.messages?.at(-1)?.card_ready)
+const updateHint = computed(() => cardReady.value && state.value.messages.at(-1).card_updates === 3)
+const showCardHint = computed(() => cardReady.value &&
+  (updateHint.value || !state.value.messages.slice(0, -1).some(message => message.card_ready)))
 const atOpening = computed(() => !state.value)
 
 async function beginTextStory() {
@@ -500,9 +502,10 @@ function apply(response) {
     // Session storage may be unavailable in privacy mode.
   }
   if (response.ui_state === 'review' && response.story_card) {
-    const { title, event, action, result, feeling } = response.story_card
+    const { title, time, place, people, event, action, result, feeling } = response.story_card
     reviewCard.value = {
       title: title ?? '',
+      time: time ?? '', place: place ?? '', people: people ?? '',
       event: event ?? '',
       action: action ?? '',
       result: result ?? '',
@@ -589,7 +592,7 @@ async function submit({ content = null, command = null, payload = null, request 
       }
     }
     apply(response)
-    cardOpen.value = response.ui_state === 'review' && ['organize', 'back_to_card', 'edit_story_card'].includes(body.command)
+    cardOpen.value = response.ui_state === 'review' && (response.messages?.at(-1)?.card_ready || ['organize', 'back_to_card', 'edit_story_card'].includes(body.command))
     await nextTick()
     if (['continue_chat', 'continue_editing'].includes(body.command)) answerBox.value?.focus()
     if (transcript.value) {
@@ -676,24 +679,25 @@ function skipQuestion() {
 }
 
 function sameCard(a, b) {
-  return ['title', 'event', 'action', 'result', 'feeling']
+  return cardFields.map(field => field.key)
     .every(key => (a[key] || '') === (b[key] || ''))
 }
 
 async function saveCard() {
   if (!reviewCard.value || busy.value) return
-  const { title: cardTitle, event, action, result, feeling } = reviewCard.value
+  const { title: cardTitle, time, place, people, event, action, result, feeling } = reviewCard.value
   if (!cardTitle.trim()) {
     error.value = '请给故事留一个简短标题。'
     return
   }
   if (!event.trim()) {
-    error.value = '请在「发生的事」里留下一句经历。'
+    error.value = '请在「发生了什么」里留下一句经历。'
     return
   }
   const optional = value => value.trim() || null
   const card = {
     title: cardTitle.trim(),
+    time: optional(time), place: optional(place), people: optional(people),
     event: event.trim(),
     action: optional(action),
     result: optional(result),
@@ -870,8 +874,8 @@ onMounted(async () => {
           <div v-if="state && phase !== 'complete'" class="card">
             <div class="card-head">
               <h2>和拾光聊一聊</h2>
-              <button v-if="phase === 'question' && can('organize')" class="btn btn-outline btn-sm"
-                type="button" :disabled="busy || !!input.trim()" @click="runAction('organize')">整理故事</button>
+              <button v-if="phase === 'question' && !showCardHint && can('organize')" class="btn btn-outline btn-sm"
+                type="button" :disabled="busy || !!input.trim()" @click="runAction('organize')">{{ cardReady ? '查看故事卡' : '整理故事' }}</button>
             </div>
             <ul v-show="phase !== 'draft'" ref="transcript"  class="transcript">
               <li v-if="photoPreview" style="list-style:none">
@@ -889,6 +893,11 @@ onMounted(async () => {
               </li>
               <li v-if="pendingText" class="hint-text" role="status">拾光正在听您讲…</li>
             </ul>
+            <div v-if="showCardHint && !busy" class="card-prompt" role="status">
+              <span v-if="updateHint">刚才补充的内容已经整理进故事卡了。可以看看，也可以接着聊。</span>
+              <span v-else>这些经历已经够写一篇小故事了。想接着聊，直接输入就好。</span>
+              <button type="button" class="btn btn-primary" :disabled="!!input.trim()" @click="openCard">{{ updateHint ? '查看更新后的故事卡' : '查看故事卡' }}</button>
+            </div>
             <div v-if="phase === 'review' && !cardOpen" class="card-prompt">
               <span>故事卡整理好了，您也可以接着讲。</span>
               <button type="button" class="btn btn-primary" :disabled="busy || !!input.trim()" @click="openCard">查看故事卡</button>
@@ -901,8 +910,8 @@ onMounted(async () => {
                 <div class="story-fields">
                   <div v-for="(field, index) in cardFields.filter(f => ['title', 'event'].includes(f.key) || state.story_card[f.key])" :key="field.key" class="story-field">
                     <label><span class="num">{{ index + 1 }}</span>{{ field.label }}</label>
-                    <input v-if="field.key === 'title'" v-model="reviewCard[field.key]" :disabled="busy" :maxlength="index ? 1000 : 100" :required="index < 2">
-                    <textarea v-else v-model="reviewCard[field.key]" :disabled="busy" :maxlength="index ? 1000 : 100" rows="2" :required="index < 2"></textarea>
+                    <input v-if="field.key === 'title'" v-model="reviewCard[field.key]" :disabled="busy" :maxlength="index ? 1000 : 100" :required="['title', 'event'].includes(field.key)">
+                    <textarea v-else v-model="reviewCard[field.key]" :disabled="busy" :maxlength="index ? 1000 : 100" :rows="['time', 'place', 'people'].includes(field.key) ? 1 : 2" :required="['title', 'event'].includes(field.key)"></textarea>
                   </div>
                 </div>
                 <div class="action-row">
@@ -1054,15 +1063,12 @@ onMounted(async () => {
 
             <form class="card form-panel" @submit.prevent="savePreferences">
               <div class="card-head"><h2>故事偏好</h2><span class="badge badge-soft">本机保存</span></div>
-              <p class="hint-text">保存后，下次聊天或写故事时会将偏好发给助手。没有昵称时用“您”。</p>
-              <label>希望助手怎样称呼您
-                <select v-model="preferences.address"><option>您</option><option>阿姨</option><option value="您名字">用我的昵称</option><option>不用称呼</option></select>
-              </label>
+              <p class="hint-text">保存后，下次聊天或写故事时会将偏好发给助手。</p>
               <label>喜欢的文风
                 <select v-model="preferences.style"><option>朴实真诚</option><option>温暖回忆</option><option>轻松幽默</option></select>
               </label>
               <label>短文篇幅
-                <select v-model="preferences.length"><option>100 字以内</option><option>150 字左右</option><option>200 字以上</option></select>
+                <select v-model="preferences.length"><option>100 字以内</option><option>150 字左右</option><option>200 字以上</option><option>300 字左右</option><option>500 字左右</option><option>800 字左右</option></select>
               </label>
               <label class="check-row"><input v-model="preferences.polish" type="checkbox"><span><b>写好后自动润色措辞</b></span></label>
               <button class="btn btn-primary" type="submit">保存偏好</button>

@@ -364,6 +364,30 @@
       "ConversationMessage": {
         "additionalProperties": false,
         "properties": {
+          "card_ready": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Card Ready"
+          },
+          "card_updates": {
+            "anyOf": [
+              {
+                "maximum": 3.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Card Updates"
+          },
           "role": {
             "$ref": "#/components/schemas/MessageRole"
           },
@@ -372,6 +396,17 @@
             "minLength": 1,
             "title": "Text",
             "type": "string"
+          },
+          "writing_constraints": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Writing Constraints"
           }
         },
         "required": [
@@ -1651,6 +1686,9 @@
       "QuestionSlot": {
         "enum": [
           "event",
+          "time",
+          "place",
+          "people",
           "scene",
           "action",
           "result",
@@ -1996,6 +2034,30 @@
             ],
             "title": "Feeling"
           },
+          "people": {
+            "anyOf": [
+              {
+                "maxLength": 1000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "People"
+          },
+          "place": {
+            "anyOf": [
+              {
+                "maxLength": 1000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Place"
+          },
           "result": {
             "anyOf": [
               {
@@ -2007,6 +2069,18 @@
               }
             ],
             "title": "Result"
+          },
+          "time": {
+            "anyOf": [
+              {
+                "maxLength": 1000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Time"
           },
           "title": {
             "maxLength": 100,
@@ -2130,7 +2204,10 @@
             "enum": [
               "100 字以内",
               "150 字左右",
-              "200 字以上"
+              "200 字以上",
+              "300 字左右",
+              "500 字左右",
+              "800 字左右"
             ],
             "title": "Length",
             "type": "string"

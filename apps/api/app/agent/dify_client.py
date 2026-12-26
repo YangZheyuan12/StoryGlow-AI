@@ -9,7 +9,7 @@ from pydantic import ValidationError
 
 from app.agent.contracts import DifyBlockingResponse, WorkflowTask
 from app.agent.errors import DifyOutputError, DifyRequestError
-from app.agent.usage import CallUsage
+from app.agent.usage import CallUsage, identifier, logger
 
 
 class DifyClient:
@@ -77,6 +77,22 @@ class DifyClient:
                     if type(tokens) is int and tokens >= 0:
                         usage.tokens = tokens
                 if body.data.status != "succeeded":
+                    logger.warning(
+                        "Dify task=%s run=%s status=%s error=%s", task.value,
+                        identifier(body.workflow_run_id or body.data.id), identifier(body.data.status),
+                        "schema" if "Structured output validation failed" in (body.data.error or "")
+                        else "workflow",
+                    )
+                    # Only salvage an explicit final chat result. The gateway still
+                    # validates task, envelope, business fields and model proxy use.
+                    if (
+                        body.data.status == "partial-succeeded"
+                        and task in (WorkflowTask.ANALYZE_TURN, WorkflowTask.COMPOSE_QUESTION)
+                        and body.data.outputs and body.data.outputs.get("result")
+                    ):
+                        output = self._extract_output(body.data.outputs)
+                        if output.get("ok") is True and output.get("task") == task.value:
+                            return output
                     raise DifyRequestError(
                         "workflow_failed", body.data.error or "Dify workflow failed"
                     )
@@ -115,6 +131,17 @@ class DifyClient:
             else:
                 payload[name] = value
         encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+        if len(encoded) > 24000 and isinstance(payload.get("conversation_history"), list):
+            # Keep the newest messages and the complete current card. Never truncate a turn.
+            history = payload["conversation_history"]
+            while len(encoded) > 24000 and len(history) > 2:
+                excess = len(encoded) - 24000
+                start = 0
+                while excess > 0 and start < len(history) - 2:
+                    excess -= len(json.dumps(history[start], ensure_ascii=False, separators=(",", ":"))) + 1
+                    start += 1
+                del history[:start]
+                encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
         if len(encoded) > 24000:
             raise DifyRequestError("payload_too_long", "Dify payload exceeds 24000 characters")
         return {
