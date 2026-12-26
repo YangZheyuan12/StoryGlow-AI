@@ -216,7 +216,7 @@ class MockAgentGateway:
     ) -> Draft:
         del conversation_id
         facts = (
-            story_card.event,
+            story_card.time, story_card.place, story_card.people, story_card.event,
             story_card.action,
             story_card.result,
             story_card.feeling,
@@ -253,7 +253,7 @@ class MockAgentGateway:
 
     @staticmethod
     def _estimate_draft_chars(story_card: StoryCard) -> int:
-        facts = (story_card.event, story_card.action, story_card.result, story_card.feeling)
+        facts = (story_card.time, story_card.place, story_card.people, story_card.event, story_card.action, story_card.result, story_card.feeling)
         supported_chars = sum(
             sum(not character.isspace() for character in (fact or "")) for fact in facts
         )

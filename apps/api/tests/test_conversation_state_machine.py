@@ -542,3 +542,118 @@ async def test_direct_reply_wins_over_missing_slot(action):
     assert state.ui_state == UIState.QUESTION
     assert agent.prompts == 0
     assert state.message == "六十二岁学会骑自行车，这件事我记下了。"
+
+
+@pytest.mark.asyncio
+async def test_repeated_prompt_and_failed_followup_keep_card():
+    from app.agent.errors import DifyRequestError
+
+    class Agent(InterviewAgent):
+        async def analyze_turn(self, answers, **kwargs):
+            result = await super().analyze_turn(answers, **kwargs)
+            return result.model_copy(update={"interview_version": "3.4", "next_action": "ask"})
+
+        async def follow_up_question(self, *args, **kwargs):
+            if self.prompts == 2:
+                raise DifyRequestError("workflow_failed", "test")
+            return await super().follow_up_question(*args, **kwargs)
+
+    service = ConversationService(InMemoryConversationRepository(), Agent(), separate_questions=True)
+    state = await service.create(uuid4())
+    replies = []
+    for answer in ["参加合唱团", "以前觉得没有天赋", "现在敢上台了"]:
+        state = await service.submit_turn(
+            state.conversation_id, request_id=uuid4(), expected_version=state.version, answer=answer,
+        )
+        assert state.story_card.event == answer
+        replies.append(state.message)
+    assert len(set(replies)) == 3 and state.question is None
+    assert "暂时没能" in state.message
+
+
+@pytest.mark.asyncio
+async def test_switch_repeatedly_even_if_model_only_acknowledges():
+    from app.agent.contracts import Acknowledgement
+
+    class Agent(InterviewAgent):
+        async def analyze_turn(self, answers, **kwargs):
+            result = await super().analyze_turn(answers, **kwargs)
+            return result.model_copy(update={"interview_version": "3.4", "next_action": "ask"})
+
+        async def follow_up_question(self, *args, **kwargs):
+            if kwargs["context"]["intent"] == "change_question":
+                return Acknowledgement(slot=None, text="先放一放。")
+            return await super().follow_up_question(*args, **kwargs)
+
+    service = ConversationService(InMemoryConversationRepository(), Agent(), separate_questions=True)
+    state = await service.create(uuid4())
+    state = await service.submit_turn(
+        state.conversation_id, request_id=uuid4(), expected_version=state.version, answer="我在公园散步",
+    )
+    for _ in range(8):
+        previous = state
+        state = await service.skip_question(
+            state.conversation_id, request_id=uuid4(), expected_version=state.version,
+        )
+        assert state.question and state.message != previous.message
+        assert state.story_card == previous.story_card
+        assert any(action.type == "skip" for action in state.actions)
+
+
+@pytest.mark.asyncio
+async def test_card_update_reminders_count_only_new_material():
+    class Agent(InterviewAgent):
+        async def analyze_turn(self, answers, **kwargs):
+            result = await super().analyze_turn(answers, **kwargs)
+            return result.model_copy(update={
+                "interview_version": "3.4", "next_action": "ask", "ready_to_generate": True,
+            })
+
+    service = ConversationService(InMemoryConversationRepository(), Agent(), separate_questions=True)
+    state = await service.create(uuid4())
+
+    async def change(method, **kwargs):
+        nonlocal state
+        state = await method(state.conversation_id, request_id=uuid4(), expected_version=state.version, **kwargs)
+        return state.messages[-1].card_updates
+
+    assert await change(service.submit_turn, answer="第一次排练") == 0
+    assert state.ui_state == UIState.REVIEW
+    assert await change(service.organize, intent="continue_chat") == 0
+    assert await change(service.skip_question) == 0
+    assert await change(service.submit_turn, answer="后来认识了邻居") == 1
+    assert await change(service.submit_turn, answer="后来认识了邻居。") == 1
+    for i, expected in enumerate([2, 3, 1, 2, 3]):
+        assert await change(service.submit_turn, answer=f"片段{i}") == expected
+        assert state.ui_state == UIState.QUESTION
+        state = await service.get(state.conversation_id)
+        assert state.messages[-1].card_updates == expected
+    await change(service.organize)
+    assert state.ui_state == UIState.REVIEW
+    assert await change(service.organize, intent="continue_chat") == 0
+    assert await change(service.submit_turn, answer="补充新片段") == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["respond", "ask", "review"])
+async def test_correction_survives_interview_routing(action):
+    class Agent(InterviewAgent):
+        async def analyze_turn(self, answers, **kwargs):
+            result = await super().analyze_turn(answers, **kwargs)
+            return result.model_copy(update={
+                "interview_version": "3.4", "next_action": action,
+                "ready_to_generate": action == "review",
+                "correction_feedback": "已改成初中同学，人数也去掉了。",
+                "writing_constraints": "不写人数",
+            })
+
+    repo = InMemoryConversationRepository()
+    service = ConversationService(repo, Agent(), separate_questions=True)
+    state = await service.create(uuid4())
+    state = await service.submit_turn(
+        state.conversation_id, request_id=uuid4(), expected_version=state.version,
+        answer="是初中同学，人数不用写。",
+    )
+    assert state.message.startswith("已改成初中同学，人数也去掉了。")
+    saved = await service._require_conversation(state.conversation_id)
+    assert service._context(saved)["writing_constraints"] == "不写人数"

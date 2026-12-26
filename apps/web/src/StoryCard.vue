@@ -8,18 +8,24 @@ defineProps({
 <template>
   <template v-if="card && editable">
     <label>故事标题 <input v-model="card.title" required></label>
-    <label>发生的事 <textarea v-model="card.event" rows="2" required /></label>
-    <label>经过和细节 <textarea v-model="card.action" rows="3" /></label>
+    <label>什么时候 <textarea v-model="card.time" rows="1" /></label>
+    <label>在哪里 <textarea v-model="card.place" rows="1" /></label>
+    <label>有哪些人 <textarea v-model="card.people" rows="1" /></label>
+    <label>发生了什么 <textarea v-model="card.event" rows="2" required /></label>
+    <label>事情的经过 <textarea v-model="card.action" rows="3" /></label>
     <label>后来怎么样 <textarea v-model="card.result" rows="2" /></label>
-    <label>当时的感受 <textarea v-model="card.feeling" rows="2" /></label>
+    <label>感受和想法 <textarea v-model="card.feeling" rows="2" /></label>
   </template>
   <dl v-else-if="card" class="facts">
     <template v-for="[label, value] in [
       ['故事标题', card.title],
-      ['发生的事', card.event],
-      ['经过和细节', card.action],
+      ['什么时候', card.time],
+      ['在哪里', card.place],
+      ['有哪些人', card.people],
+      ['发生了什么', card.event],
+      ['事情的经过', card.action],
       ['后来怎么样', card.result],
-      ['当时的感受', card.feeling],
+      ['感受和想法', card.feeling],
     ]" :key="label">
       <dt v-if="value">{{ label }}</dt>
       <dd v-if="value">{{ value }}</dd>

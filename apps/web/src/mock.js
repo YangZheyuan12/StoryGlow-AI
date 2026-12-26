@@ -176,7 +176,7 @@ function splitOrganizeRequest(text) {
 
 function writeDraft(card) {
   const sentence = text => /[。！？!?]$/.test(text) ? text : `${text}。`
-  return [card.event, card.action, card.result, card.feeling]
+  return [card.time, card.place, card.people, card.event, card.action, card.result, card.feeling]
     .filter(Boolean)
     .map(sentence)
     .join('')

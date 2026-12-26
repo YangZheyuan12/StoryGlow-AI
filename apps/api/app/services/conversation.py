@@ -241,13 +241,24 @@ class ConversationService:
         if cached is not None:
             return cached
 
+        if conversation.current_question is None:
+            raise self._action_not_allowed(conversation, "目前没有需要跳过的问题。")
         skipped_slot = conversation.current_question.slot
         if skipped_slot not in conversation.skipped_slots:
             conversation.skipped_slots.append(skipped_slot)
-        skip_message = "这题先跳过。"
+        previous = conversation.messages[-1]
+        change = previous.card_ready is not None and conversation.story_card is not None
+        skip_message = "请换个问题，换一个没问过的方向。" if change else "这题先跳过。"
         conversation.messages.append(ConversationMessage(role=MessageRole.USER, text=skip_message))
-        analysis = await self._analyze(conversation, preferences=preferences)
-        await self._advance_from_analysis(conversation, analysis, preferences=preferences)
+        if change:
+            analysis = AnalyzeTurnData(
+                facts=conversation.story_card, next_action="ask", safety_flag="safe",
+                ready_to_generate=previous.card_ready, interview_version="3.4",
+            )
+            await self._interview_turn(conversation, analysis, preferences, False, switching=True)
+        else:
+            analysis = await self._analyze(conversation, preferences=preferences)
+            await self._advance_from_analysis(conversation, analysis, preferences=preferences)
         return await self._commit(
             conversation,
             request_id,
@@ -300,11 +311,22 @@ class ConversationService:
             analysis = analysis.model_copy(
                 update={
                     "facts": conversation.story_card,
-                    "ready_to_generate": False,
-                    "reply": analysis.reply if analysis.ready_to_generate is not True else None,
+                    "ready_to_generate": analysis.ready_to_generate if analysis.interview_version else False,
+                    "reply": analysis.reply if analysis.interview_version or not analysis.ready_to_generate else None,
                 }
             )
             await self._advance_from_analysis(conversation, analysis, preferences=preferences, resume=True)
+        elif intent == "organize" and (
+            conversation.story_card is None
+            or (conversation.messages and conversation.messages[-1].card_ready is False)
+        ):
+            analysis = await self._analyze(conversation, preferences=preferences, intent=intent)
+            if analysis.interview_version and analysis.next_action != "review":
+                await self._advance_from_analysis(conversation, analysis, preferences=preferences)
+            else:
+                self._move_to_review(
+                    conversation, analysis=analysis, safety_review=analysis.safety_flag == "review"
+                )
         elif conversation.story_card is not None:
             if conversation.draft:
                 conversation.messages.append(
@@ -316,11 +338,6 @@ class ConversationService:
             conversation.current_question = None
             conversation.ui_state = UIState.REVIEW
             conversation.message = "可以修改故事卡，或继续聊聊。"
-        else:
-            analysis = await self._analyze(conversation, preferences=preferences, intent=intent)
-            self._move_to_review(
-                conversation, analysis=analysis, safety_review=analysis.safety_flag == "review"
-            )
         return await self._commit(conversation, request_id, action=intent)
 
     @serialized_mutation
@@ -453,9 +470,9 @@ class ConversationService:
 
     @staticmethod
     def _context(conversation: Conversation, preferences: StoryPreferences | None = None) -> dict[str, object]:
-        # The current card carries the cumulative facts. Keep only the latest two
-        # assistant/user rounds so prompts do not grow with the full conversation.
-        recent_messages = conversation.messages[-4:]
+        # A V3.4 session needs older questions for semantic deduplication.
+        upgraded = any(m.card_ready is not None for m in conversation.messages)
+        recent_messages = conversation.messages if upgraded else conversation.messages[-4:]
         history = [
             {
                 "role": "assistant" if m.role == MessageRole.GUIDE else m.role.value,
@@ -466,6 +483,10 @@ class ConversationService:
         context: dict[str, object] = {
             "conversation_history_json": json.dumps(history, ensure_ascii=False),
         }
+        constraints = next((m.writing_constraints for m in reversed(conversation.messages)
+                            if m.writing_constraints is not None), None)
+        if constraints:
+            context["writing_constraints"] = constraints
         if preferences:
             context["user_preferences_json"] = preferences.model_dump_json(exclude_none=True)
         if conversation.user_id and conversation.model_config_id:
@@ -513,11 +534,138 @@ class ConversationService:
             )
         )
 
+    async def _interview_turn(
+        self, conversation: Conversation, analysis: AnalyzeTurnData,
+        preferences: StoryPreferences | None, resume: bool, *, switching: bool = False,
+    ) -> None:
+        # The model decides intent. Readiness is an independent, non-blocking UI hint.
+        action = analysis.next_action
+        if analysis.safety_flag == "review":
+            action = "safety"
+        feedback = "" if resume or switching or action in ("safety", "clarify") else analysis.correction_feedback.strip()
+        constraints = None if resume or switching else analysis.writing_constraints
+        # Remember that a card has been opened across reloads, without sending
+        # UI metadata to the model. Resume starts a fresh reminder interval.
+        last = next((m for m in reversed(conversation.messages)
+                     if m.card_updates is not None or m.card_ready), None)
+        if resume and action not in ("safety", "clarify"):
+            action = "ask"
+        first_ready = (
+            analysis.ready_to_generate and action in ("ask", "respond")
+            and not switching and last is None
+        )
+        if not resume and (action == "review" or first_ready):
+            review = analysis.model_copy(update={"reply": feedback + "故事卡已准备好。"})
+            self._move_to_review(conversation, analysis=review)
+            conversation.messages[-1].writing_constraints = constraints
+            conversation.messages[-1].card_ready = True
+            conversation.messages[-1].card_updates = 0
+            return
+
+        updates = None
+        if resume:
+            updates = 0
+        elif last is not None:
+            updates = (last.card_updates or 0) % 3
+            if (not switching and action in ("ask", "respond") and analysis.ready_to_generate
+                    and conversation.story_card is not None):
+                def content(card: StoryCard) -> tuple[str, ...]:
+                    return tuple(
+                        "".join(c for c in (getattr(card, key) or "") if c.isalnum())
+                        for key in ("time", "place", "people", "event", "action", "result", "feeling")
+                    )
+
+                if content(conversation.story_card) != content(analysis.facts):
+                    updates += 1
+        conversation.story_card = analysis.facts.model_copy(deep=True)
+        conversation.ui_state = UIState.QUESTION
+        conversation.current_question = None
+        text = analysis.reply or "慢慢说，我在听。"
+        if resume and action == "review":
+            text = "好，接着聊。"
+        recent = [m.text for m in conversation.messages if m.role == MessageRole.GUIDE][-4:]
+
+        def normalized(value: str) -> str:
+            return "".join(ch for ch in value if ch.isalnum())
+
+        def repeated(value: str) -> bool:
+            return any(normalized(value) == normalized(prev) for prev in recent)
+
+        if action == "ask":
+            context = {
+                **self._context(conversation, preferences),
+                "intent": "change_question" if switching else ("continue_chat" if resume else "turn"),
+                "ready_to_generate_json": json.dumps(analysis.ready_to_generate),
+                "skipped_slots": [s.value for s in conversation.skipped_slots],
+            }
+            if constraints is not None:
+                context["writing_constraints"] = constraints
+            if feedback:
+                context["correction_feedback"] = feedback
+            if analysis.material_assessment:
+                context["material_assessment_json"] = analysis.material_assessment.model_dump_json()
+            try:
+                result = await self._agent_call(self._agent.follow_up_question(
+                    conversation.follow_up_count,
+                    answers=conversation.answers[-2:],
+                    answer_slots=[slot.value for slot in conversation.answer_slots[-2:]],
+                    analysis=analysis, context=context, profile=conversation.profile,
+                    conversation_id=conversation.conversation_id,
+                ))
+            except DomainError as exc:
+                cause = exc.__cause__
+                if not isinstance(cause, AgentGatewayError) or cause.code not in {
+                    "workflow_failed", "output_invalid", "output_not_json", "output_not_object",
+                    "timeout", "transport_error", "invalid_response", "http_502", "http_503", "http_504",
+                }:
+                    raise
+                text = "刚才的内容已经记下了。暂时没能接着提问，可以直接补充或查看故事卡。"
+            else:
+                text = result.text
+                if isinstance(result, Question) and not repeated(text):
+                    conversation.current_question = result
+                    conversation.follow_up_count += 1
+        if action == "ask" and conversation.current_question is None and (switching or resume):
+            options = [
+                (QuestionSlot.ACTION, "这段经历里，还有哪个小细节想留下来？"),
+                (QuestionSlot.PEOPLE, "说起这件事，最先想到的是谁？"),
+                (QuestionSlot.EVENT, "如果只选一个片段，想从哪一幕聊起？"),
+                (QuestionSlot.RESULT, "这件事之后，生活里有什么变化吗？"),
+                (QuestionSlot.ACTION, "还有什么原话或动作，想写进故事里？"),
+                (QuestionSlot.EVENT, "换个角度，想让读故事的人知道什么？"),
+            ]
+            slot, text = next((k, t) for k, t in options if not repeated(t))
+            conversation.current_question = Question(slot=slot, text=text)
+            conversation.follow_up_count += 1
+        if action in ("ask", "respond") and repeated(text):
+            text = next(line for line in (
+                "慢慢来，想从哪儿接着讲都可以。",
+                "我在听，想到什么就接着说。",
+                "好，咱们按自己的节奏来。",
+                "不着急，想好了再说也行。",
+                "嗯，先停一停也好。",
+            ) if not repeated(line))
+        if feedback:
+            if action == "ask" and conversation.current_question:
+                if not text.startswith(feedback):
+                    text = feedback + text
+            else:
+                text = feedback
+        conversation.message = text
+        conversation.messages.append(ConversationMessage(
+            role=MessageRole.GUIDE, text=text, writing_constraints=constraints,
+            card_updates=updates,
+            card_ready=bool(analysis.ready_to_generate and action in ("ask", "respond") and not resume),
+        ))
+
     async def _advance_from_analysis(
         self, conversation: Conversation, analysis: AnalyzeTurnData, *,
         resume: bool = False,
         preferences: StoryPreferences | None = None,
     ) -> None:
+        if analysis.interview_version == "3.4":
+            await self._interview_turn(conversation, analysis, preferences, resume)
+            return
         missing_slots = [
             slot for slot in analysis.missing_slots if slot not in conversation.skipped_slots
         ]

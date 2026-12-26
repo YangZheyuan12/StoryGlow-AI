@@ -26,7 +26,10 @@ class UIState(StrEnum):
 
 class QuestionSlot(StrEnum):
     EVENT = "event"
-    SCENE = "scene"
+    TIME = "time"
+    PLACE = "place"
+    PEOPLE = "people"
+    SCENE = "scene"  # legacy conversations
     ACTION = "action"
     RESULT = "result"
     FEELING = "feeling"
@@ -63,6 +66,9 @@ class Question(ContractModel):
 
 
 class StoryCard(ContractModel):
+    time: str | None = Field(default=None, max_length=1000, exclude_if=lambda value: value is None)
+    place: str | None = Field(default=None, max_length=1000, exclude_if=lambda value: value is None)
+    people: str | None = Field(default=None, max_length=1000, exclude_if=lambda value: value is None)
     title: str = Field(min_length=1, max_length=100)
     event: str = Field(min_length=1, max_length=1000)
     action: str | None = Field(default=None, max_length=1000)
@@ -113,6 +119,10 @@ class MessageRole(StrEnum):
 
 
 class ConversationMessage(ContractModel):
+    # None for older workflows. Stored in the existing message JSON.
+    card_updates: int | None = Field(default=None, ge=0, le=3, exclude_if=lambda value: value is None)
+    writing_constraints: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    card_ready: bool | None = Field(default=None, exclude_if=lambda value: value is None)
     role: MessageRole
     text: str = Field(min_length=1, max_length=30000)
 
@@ -205,7 +215,7 @@ class StoryPreferences(ContractModel):
     address: Literal["您", "阿姨", "昵称", "不用称呼"]
     nickname: str | None = Field(default=None, min_length=1, max_length=60)
     style: Literal["朴实真诚", "温暖回忆", "轻松幽默"]
-    length: Literal["100 字以内", "150 字左右", "200 字以上"]
+    length: Literal["100 字以内", "150 字左右", "200 字以上", "300 字左右", "500 字左右", "800 字左右"]
     polish: bool = Field(strict=True)
 
     @model_validator(mode="after")

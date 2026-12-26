@@ -326,7 +326,7 @@ async def test_unified_workflow_round_trip(with_preferences: bool) -> None:
     prefs = {"address": "阿姨", "style": "轻松幽默", "length": "100 字以内", "polish": False}
     context = {"user_preferences_json": json.dumps(prefs)} if with_preferences else {}
     event = "我参加了社区舞蹈课。"
-    card = StoryCard(title="舞蹈课", event=event)
+    card = StoryCard(title="舞蹈课", event=event, time="退休后", place="社区", people="邻居")
     calls = []
 
     async def handler(request: httpx.Request) -> httpx.Response:
@@ -637,3 +637,121 @@ async def test_unified_model_routing(routing):
             with pytest.raises(DifyOutputError):
                 await call
             assert seen == ([] if routing == "disabled" else [WorkflowTask.WRITE_DRAFT])
+
+
+@pytest.mark.asyncio
+async def test_v34_question_acknowledgement_and_optional_card() -> None:
+    from uuid import uuid4
+
+    from app.schemas.conversation import StoryPreferences
+    from app.services.conversation import ConversationService
+    from app.services.repositories import InMemoryConversationRepository
+
+    prefs = StoryPreferences(address="阿姨", style="朴实真诚", length="150 字左右", polish=False)
+    histories = []
+    indexes = []
+    mode = "ask"
+    ready = False
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        inputs = json.loads(request.content)["inputs"]
+        payload = json.loads(inputs["payload_json"])
+        assert payload["user_preferences"] == prefs.model_dump(exclude_none=True)
+        task = WorkflowTask(inputs["task"])
+        if task == WorkflowTask.ANALYZE_TURN:
+            data = {
+                "interview_version": "3.4", "next_action": mode, "ready_to_generate": ready,
+                "facts": {"event": "练太极", "place": "公园", "title": "太极"},
+                "material_assessment": {
+                    "time": "missing", "place": "sufficient", "people": "not_applicable",
+                    "event": "sufficient", "action": "partial", "result": "missing",
+                    "feeling": "missing",
+                },
+                "assessment_reason": "有主题和地点。",
+                "missing_slots": ["scene"] if mode == "ask" else [],
+                "reply": "慢慢说，我在听。", "safety_flag": "safe",
+            }
+        else:
+            assert task == WorkflowTask.COMPOSE_QUESTION
+            assert payload["missing_slots"] == (["scene"] if mode == "ask" else [])
+            assert payload["material_assessment"]["place"] == "sufficient"
+            assert payload["ready_to_generate"] is ready
+            assert payload["facts"]["place"] == "公园"
+            indexes.append(int(payload["follow_up_index"]))
+            histories.append(payload["conversation_history"])
+            if len(indexes) == 2:
+                data = {"question": {"slot": None, "text": "好，这段先放一放。"}}
+            else:
+                data = {"question": {"slot": "action", "text": f"阿姨，第{len(indexes)}次怎么练的？"}}
+        result = envelope(task, data)
+        if task == WorkflowTask.COMPOSE_QUESTION:
+            result.pop("error")
+            if len(indexes) == 1:
+                raw = dify_response(result).json()
+                raw["data"]["status"] = "partial-succeeded"
+                return httpx.Response(200, json=raw)
+        return dify_response(result)
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(handler), base_url="https://dify.test/v1/"
+    ) as http_client:
+        client = DifyClient(
+            base_url="https://dify.test/v1", api_keys=dict.fromkeys(WorkflowTask, "shared"),
+            unified_tasks=frozenset(WorkflowTask), timeout_seconds=1, max_retries=0,
+            retry_backoff_seconds=0, http_client=http_client,
+        )
+        service = ConversationService(
+            InMemoryConversationRepository(),
+            DifyAgentGateway(client, InMemoryWorkflowRunRecorder()), separate_questions=True,
+        )
+        state = await service.create(uuid4())
+
+        async def change(method, **kwargs):
+            nonlocal state
+            state = await method(
+                state.conversation_id, request_id=uuid4(), expected_version=state.version,
+                preferences=prefs, **kwargs,
+            )
+
+        await change(service.submit_turn, answer="我在公园练太极。")
+        assert state.question.slot == "action" and state.messages[-1].card_ready is False
+        await change(service.submit_turn, answer="记不清了。")
+        assert state.question is None and state.message == "好，这段先放一放。"
+        assert not state.messages[-1].card_ready and state.ui_state == "question"
+        assert all(action.type != "skip" for action in state.actions)
+        ready = True
+        await change(service.submit_turn, answer="后来我带新人练。")
+        assert state.ui_state == "review" and state.messages[-1].card_ready
+        mode = "ask"
+        await change(service.organize, intent="continue_chat")
+        assert state.question is not None
+        for i in range(10):
+            await change(service.submit_turn, answer=f"片段{i}")
+            assert state.messages[-1].card_ready and state.question.slot == "action"
+        assert indexes == [0, 1, *range(1, 12)]
+        assert histories[-1][1]["content"] == "我在公园练太极。"
+        await change(service.organize)
+        assert state.ui_state == "review"
+        mode = "respond"
+        await change(service.organize, intent="continue_chat")
+        assert state.ui_state == "question" and state.question is not None
+        assert state.messages[-1].card_ready is False
+        for mode in ("clarify", "safety"):
+            await change(service.organize)
+            assert state.ui_state == "question" and not state.messages[-1].card_ready
+        mode = "review"
+        ready = False
+        await change(service.submit_turn, answer="先帮我整理这些。")
+        assert state.ui_state == "review" and len(indexes) == 14
+
+
+def test_v34_history_budget_preserves_latest_exchange():
+    messages = [{"role": "user", "content": str(i) * 1500} for i in range(22)]
+    inputs = DifyClient._unified_inputs(WorkflowTask.ANALYZE_TURN, {
+        "schema_version": "1.0.0", "conversation_history_json": json.dumps(messages),
+        "current_story_card_json": '{"title":"太极"}',
+    })
+    assert len(inputs["payload_json"]) <= 24000
+    payload = json.loads(inputs["payload_json"])
+    assert payload["conversation_history"][-2:] == messages[-2:]
+    assert payload["current_story_card"]["title"] == "太极"
