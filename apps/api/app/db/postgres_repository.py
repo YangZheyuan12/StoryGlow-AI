@@ -54,7 +54,10 @@ class PostgresConversationRepository:
             model = await session.get(ConversationModel, conversation_id)
             return self._to_entity(model) if model is not None else None
 
-    async def save(self, conversation: Conversation, interaction: InteractionRecord) -> None:
+    async def save(
+        self, conversation: Conversation, interaction: InteractionRecord, *,
+        fork: tuple[Conversation, InteractionRecord] | None = None,
+    ) -> None:
         previous_version = conversation.version - 1
         async with self._session_factory() as session, session.begin():
             result = await session.execute(
@@ -74,6 +77,10 @@ class PostgresConversationRepository:
                     raise DuplicateRequestResult(ConversationResponse.model_validate(cached))
                 raise ConcurrentUpdateError(current.version)
 
+            if fork:
+                child, first = fork
+                await session.execute(insert(ConversationModel).values(**self._conversation_values(child)))
+                session.add(self._interaction_model(first))
             session.add(self._interaction_model(interaction))
 
     async def list_for_user(self, user_id: str) -> list[Conversation]:

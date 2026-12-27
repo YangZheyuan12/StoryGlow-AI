@@ -63,9 +63,9 @@ class DifyAgentGateway:
         # The opening prompt is a deterministic product rule. Keeping it local also avoids
         # creating a workflow_run that references a conversation before that row exists.
         del conversation_id
-        text = "请讲一段您想记录的经历。"
+        text = "您好，今天想跟我聊点什么？最近的一件小事，或是一直记在心里的往事，都可以慢慢讲。"
         if profile and profile.hobbies:
-            text = f"您可以讲一件和“{profile.hobbies[0]}”有关的事，也可以讲别的经历。"
+            text = f"您好，今天想聊聊“{profile.hobbies[0]}”吗？也可以聊点别的，您慢慢讲。"
         return Question(
             slot=QuestionSlot.EVENT,
             text=text,

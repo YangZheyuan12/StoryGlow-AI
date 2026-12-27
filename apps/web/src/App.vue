@@ -148,7 +148,7 @@ let swipeStart = null
 
 const preferenceKey = 'story-ai.preferences.v1'
 const preferences = ref(readPreferences() ?? {
-  style: '朴实真诚', length: '500 字左右', polish: true,
+  style: '朴实真诚', length: '无要求', polish: true,
 })
 const cardFields = [
   { key: 'title', label: '标题' },
@@ -181,7 +181,9 @@ function readPreferences() {
   if (!saved || typeof saved !== 'object' || Array.isArray(saved)) return null
   return {
     style: ['温暖回忆', '轻松幽默'].includes(saved.style) ? saved.style : '朴实真诚',
-    length: ['100 字以内', '150 字左右', '200 字以上', '300 字左右', '500 字左右', '800 字左右'].includes(saved.length) ? saved.length : '500 字左右',
+    length: saved.length === '无要求' || !saved.length ? '无要求'
+      : ['100 字以内', '150 字左右', '100–200 字'].includes(saved.length) ? '100–200 字'
+      : ['500 字左右', '800 字左右', '400–800 字'].includes(saved.length) ? '400–800 字' : '200–400 字',
     polish: saved.polish !== false,
   }
 }
@@ -453,6 +455,7 @@ async function saveProfile(value, remember, displayName) {
   if (needsConversation) title.value?.focus()
 }
 
+const writingHint = '故事篇幅会根据您提供的内容适当调整，不能保证达到指定字数。写好后，您还可以修改内容或换一种写法。'
 const phase = computed(() => state.value?.ui_state)
 const cardReady = computed(() => phase.value === 'question' && state.value?.messages?.at(-1)?.card_ready)
 const updateHint = computed(() => cardReady.value && state.value.messages.at(-1).card_updates === 3)
@@ -467,6 +470,7 @@ async function beginTextStory() {
 }
 
 const actions = computed(() => state.value?.actions ?? [])
+const topicChoices = computed(() => actions.value.filter(action => action.type.startsWith('topic_')))
 const can = type => actions.value.some(action => action.type === type)
 const tabs = [
   { id: 'design', label: '讲故事', icon: 'M6 18l-3 3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4v7a4 4 0 0 1-4 4H6Z M8 9h8 M8 13h5' },
@@ -559,6 +563,9 @@ async function submit({ content = null, command = null, payload = null, request 
   }
   busy.value = true
   busyMessage.value = {
+    topic_new: '正在把刚才那段话带到新故事里…',
+    topic_keep: '咱们接着聊原来的故事…',
+    topic_merge: '正在把两段经历放在一起整理…',
     skip: '好，这个问题咱们先放一放…',
     organize: '正在把您说的细节整理到故事卡里…',
     continue_chat: '咱们接着聊，稍等一下…',
@@ -594,7 +601,11 @@ async function submit({ content = null, command = null, payload = null, request 
     apply(response)
     cardOpen.value = response.ui_state === 'review' && (response.messages?.at(-1)?.card_ready || ['organize', 'back_to_card', 'edit_story_card'].includes(body.command))
     await nextTick()
-    if (['continue_chat', 'continue_editing'].includes(body.command)) answerBox.value?.focus()
+    if (topicChoices.value.length) {
+      document.getElementById('topic-choice-title')?.focus()
+    } else if (['continue_chat', 'continue_editing', 'topic_new', 'topic_merge', 'topic_keep'].includes(body.command)) {
+      answerBox.value?.focus()
+    }
     if (transcript.value) {
       transcript.value.scrollTop = transcript.value.scrollHeight
     }
@@ -914,6 +925,7 @@ onMounted(async () => {
                     <textarea v-else v-model="reviewCard[field.key]" :disabled="busy" :maxlength="index ? 1000 : 100" :rows="['time', 'place', 'people'].includes(field.key) ? 1 : 2" :required="['title', 'event'].includes(field.key)"></textarea>
                   </div>
                 </div>
+                <p class="hint-text">{{ writingHint }}</p>
                 <div class="action-row">
                   <button class="btn btn-ghost" type="button" :disabled="busy" @click="continueChat">继续聊聊</button>
                   <button class="btn btn-primary push" type="submit" :disabled="busy || !!input.trim()">写故事</button>
@@ -931,10 +943,11 @@ onMounted(async () => {
                   <p v-else>故事里有些细节，和您之前讲的似乎有些不同。</p>
                   <p>您看看，想保留这版，还是再改一改？</p>
                 </section>
-                <p v-else-if="approved && !editingDraft" class="hint-text" role="status">{{ state.draft.confirmed_at ? '已按您的选择保留这一版。' : '故事已经核对好了。' }}</p>
+                <p v-else-if="state.draft.confirmed_at && !editingDraft" class="hint-text" role="status">已按您的选择保留这一版。</p>
                 <template v-if="!editingDraft">
                   <ReadAloud v-if="activeTab === 'design' && signedIn && !busy" :text="spokenStory" label="听听我的故事" />
                   <div class="story-reading">{{ draft }}</div>
+                  <p v-if="approved" class="hint-text">AI 整理故事时可能会补充一些描写。保存或分享前，请您再核对一下人物、时间和事情经过。</p>
                   <div class="draft-choices">
                     <button v-if="approved && can('finish')" class="btn btn-primary" type="button" :disabled="busy || !!input.trim()" @click="runAction('finish')">满意，保存故事</button>
                     <button v-else-if="!approved" class="btn btn-primary" type="button" :disabled="busy" @click="runAction('confirm_ai_additions')">保留这一版</button>
@@ -967,12 +980,25 @@ onMounted(async () => {
                 </template>
               </template>
               <template v-else>
+                <p class="hint-text">{{ writingHint }}</p>
                 <button class="btn btn-ghost" type="button" :disabled="busy" @click="runAction('back_to_card')">回到故事卡补充细节</button>
                 <button v-if="can('generate_draft')" class="btn btn-primary" type="button" :disabled="busy || !!input.trim()" @click="runAction('generate_draft')">帮我写成故事</button>
               </template>
             </div>
 
-            <div v-if="phase !== 'draft' && !cardOpen" class="composer-box">
+            <section v-if="topicChoices.length" class="composer-box" aria-labelledby="topic-choice-title">
+              <strong id="topic-choice-title" tabindex="-1">请先选择这段经历怎么记录</strong>
+              <p class="hint-text">另开一个故事，刚才说的新事情就单独记，原来的故事也会留着。<br>
+                继续讲原来的故事，就先不记这件新事。<br>
+                放在一起写，两件事就写成一篇。</p>
+              <div class="topic-choices">
+                <button v-for="choice in topicChoices" :key="choice.type" type="button"
+                  class="btn btn-outline" :disabled="busy" @click="runAction(choice.type)">
+                  {{ choice.label }}
+                </button>
+              </div>
+            </section>
+            <div v-else-if="phase !== 'draft' && !cardOpen" class="composer-box">
               <p v-if="input.trim() && phase !== 'question'" class="hint-text">请先发送，再整理或查看故事卡。</p>
               <div class="composer-heading">
                 <label for="answerInput">{{ history.length <= 1 ? '写下您想记录的事' : '您的补充' }}</label>
@@ -1063,12 +1089,17 @@ onMounted(async () => {
 
             <form class="card form-panel" @submit.prevent="savePreferences">
               <div class="card-head"><h2>故事偏好</h2><span class="badge badge-soft">本机保存</span></div>
-              <p class="hint-text">保存后，下次聊天或写故事时会将偏好发给助手。</p>
+              <p class="hint-text">改好后点一次“保存偏好”，以后在这台设备的这个浏览器里就会沿用。篇幅仅供参考，选“无要求”时会根据您讲的内容安排长短。</p>
               <label>喜欢的文风
                 <select v-model="preferences.style"><option>朴实真诚</option><option>温暖回忆</option><option>轻松幽默</option></select>
               </label>
               <label>短文篇幅
-                <select v-model="preferences.length"><option>100 字以内</option><option>150 字左右</option><option>200 字以上</option><option>300 字左右</option><option>500 字左右</option><option>800 字左右</option></select>
+                <select v-model="preferences.length">
+                  <option value="无要求">无要求（根据内容安排）</option>
+                  <option value="100–200 字">简短（约100～200字）</option>
+                  <option value="200–400 字">适中（约200～400字）</option>
+                  <option value="400–800 字">详细（约400～800字）</option>
+                </select>
               </label>
               <label class="check-row"><input v-model="preferences.polish" type="checkbox"><span><b>写好后自动润色措辞</b></span></label>
               <button class="btn btn-primary" type="submit">保存偏好</button>
@@ -1167,4 +1198,13 @@ onMounted(async () => {
 .draft-choices button { width: 100%; }
 .story-share { margin-top: 12px; border-top: 1px solid var(--line); }
 .story-share summary { cursor: pointer; color: var(--primary); text-align: center; padding: 12px 0; font-size: var(--helper); }
+</style>
+
+<style scoped>
+.topic-choices {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+}
+.topic-choices .btn { min-height: 48px; white-space: normal; }
 </style>

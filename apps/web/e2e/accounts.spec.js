@@ -402,3 +402,33 @@ test('ready card invites once without interrupting chat', async ({ page }) => {
   await page.getByRole('button', { name: '查看更新后的故事卡' }).click()
   await expect(page.getByRole('heading', { name: '故事卡', exact: true })).toBeVisible()
 })
+
+test('topic choice replaces composer until a decision is made', async ({ page }) => {
+  await register(page, uniqueName('topic'), '拾光')
+  await completeProfile(page)
+  let original
+  await page.route('**/conversations/*/turns', async route => {
+    const response = await route.fetch()
+    original = await response.json()
+    const body = structuredClone(original)
+    body.messages.at(-1).topic_pending = true
+    body.question = null
+    body.actions = [
+      { type: 'topic_new', label: '另开一个故事' },
+      { type: 'topic_keep', label: '继续讲原来的故事' },
+      { type: 'topic_merge', label: '放在一起写' },
+    ]
+    await route.fulfill({ response, json: body })
+  })
+  await page.route('**/conversations/*/organize', async route => {
+    expect(route.request().postDataJSON().intent).toBe('topic_keep')
+    await route.fulfill({ json: original })
+  })
+  await page.locator('#answerInput').fill('孙子今年考上大学了。')
+  await page.getByRole('button', { name: '发送', exact: true }).click()
+  await expect(page.locator('.topic-choices button')).toHaveCount(3)
+  await expect(page.locator('#answerInput')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: '整理故事' })).toHaveCount(0)
+  await page.getByRole('button', { name: '继续讲原来的故事' }).click()
+  await expect(page.locator('#answerInput')).toBeEditable()
+})

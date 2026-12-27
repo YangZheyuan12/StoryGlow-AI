@@ -657,3 +657,239 @@ async def test_correction_survives_interview_routing(action):
     assert state.message.startswith("已改成初中同学，人数也去掉了。")
     saved = await service._require_conversation(state.conversation_id)
     assert service._context(saved)["writing_constraints"] == "不写人数"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ready, action", [(True, "ask"), (False, "review"), (True, "review")])
+async def test_card_invitation_matches_material_readiness(ready, action):
+    class Agent(InterviewAgent):
+        async def analyze_turn(self, answers, **kwargs):
+            result = await super().analyze_turn(answers, **kwargs)
+            return result.model_copy(update={
+                "interview_version": "3.4", "next_action": action,
+                "ready_to_generate": ready, "reply": "故事卡已准备好。",
+            })
+
+    service = ConversationService(InMemoryConversationRepository(), Agent(), separate_questions=True)
+    state = await service.create(uuid4())
+    state = await service.submit_turn(
+        state.conversation_id, request_id=uuid4(), expected_version=state.version,
+        answer="我们一起唱了校歌。" if action == "ask" else "可以帮我写成400字左右的故事吗",
+    )
+    assert state.ui_state == UIState.REVIEW
+    assert state.messages[-1].text == state.message
+    assert "故事卡" in state.message
+    assert ("完整的故事" in state.message) == (action == "ask")
+    assert ("核对一下细节" if action == "ask" else "按您说的要求来写") in state.message
+
+
+class TopicAgent(InterviewAgent):
+    mode = "normal"
+
+    async def analyze_turn(self, answers, context, **kwargs):
+        self.last_context = context
+        self.last_answers = answers
+        intent = context["intent"]
+        switch = intent == "turn" and len(answers) > 1 and self.mode == "normal"
+        quiet = self.mode in {"stop", "listen", "pause"}
+        return AnalyzeTurnData(
+            interview_version="3.4", safety_flag="safe",
+            facts={"title": "生活", "event": "、".join(answers)},
+            ready_to_generate=len(answers) > 1,
+            next_action="topic_switch" if switch else ("respond" if quiet else "ask"),
+            response_mode=self.mode,
+            reply="我先不问了。" if quiet else "这段经历怎么记录？",
+        )
+
+    async def follow_up_question(self, *args, **kwargs):
+        self.prompts += 1
+        self.prompt_context = kwargs["context"]
+        return Question(slot="action", text=f"第{self.prompts}个问题？")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("intent", ["topic_keep", "topic_merge", "topic_new"])
+async def test_topic_choice_is_exclusive_persistent_and_retryable(intent):
+    agent, repo = TopicAgent(), InMemoryConversationRepository()
+    service = ConversationService(repo, agent)
+    state = await service.create(uuid4(), user_id="owner")
+    for answer in ["社区教舞", "孙子考上大学"]:
+        state = await service.submit_turn(
+            state.conversation_id, answer=answer, expected_version=state.version, request_id=uuid4()
+        )
+    service = ConversationService(repo, agent)
+    saved = await service.get(state.conversation_id)
+    assert saved.story_card.event == "社区教舞"
+    assert {a.type for a in saved.actions} == {"topic_keep", "topic_merge", "topic_new"}
+    assert agent.prompts == 1
+    for method, extra in [(service.submit_turn, {"answer": "另一个话题"}), (service.organize, {})]:
+        with pytest.raises(DomainError) as err:
+            await method(state.conversation_id, expected_version=state.version, request_id=uuid4(), **extra)
+        assert err.value.code == ErrorCode.ACTION_NOT_ALLOWED
+    request_id = uuid4()
+
+    async def choose():
+        return await service.organize(
+            state.conversation_id, intent=intent, request_id=request_id, expected_version=state.version
+        )
+
+    result = await choose()
+    assert await choose() == result
+    assert result.question and agent.prompts == 2
+    original = await repo.get(state.conversation_id)
+    assert not original.messages[-1].topic_pending
+    if intent == "topic_merge":
+        assert original.answers == ["社区教舞", "孙子考上大学"]
+        assert result.story_card.event == "社区教舞、孙子考上大学"
+    else:
+        assert original.answers == ["社区教舞"]
+        assert "孙子" not in service._context(original)["conversation_history_json"]
+    if intent == "topic_new":
+        assert len(await repo.list_for_user("owner")) == 2
+        assert result.conversation_id != state.conversation_id
+        assert result.story_card.event == "孙子考上大学"
+        assert agent.last_answers == ["孙子考上大学"]
+        assert "社区教舞" not in str(agent.prompt_context)
+    else:
+        assert result.conversation_id == state.conversation_id
+        assert len(await repo.list_for_user("owner")) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["pause", "listen", "stop", "skip_detail"])
+async def test_refusal_precedes_card_readiness(mode):
+    agent = TopicAgent()
+    service = ConversationService(InMemoryConversationRepository(), agent)
+    state = await service.create(uuid4())
+    for answer in ["社区教舞", "这部分先不说了"]:
+        state = await service.submit_turn(
+            state.conversation_id, answer=answer, expected_version=state.version, request_id=uuid4()
+        )
+        agent.mode = mode
+    assert state.ui_state == UIState.QUESTION and not state.messages[-1].card_ready
+    if mode == "skip_detail":
+        assert state.question and agent.prompt_context["response_mode"] == mode
+    else:
+        assert not state.question and state.message == "我先不问了。"
+        assert agent.prompts == 1
+
+
+@pytest.mark.asyncio
+async def test_failed_topic_creation_leaves_original_choice_intact():
+    from app.agent.errors import DifyRequestError
+
+    class FailingAgent(TopicAgent):
+        async def analyze_turn(self, answers, context, **kwargs):
+            if context["intent"] == "topic_new":
+                raise DifyRequestError("timeout", "test")
+            return await super().analyze_turn(answers, context, **kwargs)
+
+    repo = InMemoryConversationRepository()
+    service = ConversationService(repo, FailingAgent())
+    state = await service.create(uuid4(), user_id="owner")
+    for answer in ["社区教舞", "孙子考上大学"]:
+        state = await service.submit_turn(
+            state.conversation_id, answer=answer, expected_version=state.version, request_id=uuid4()
+        )
+    with pytest.raises(DomainError):
+        await service.organize(
+            state.conversation_id, intent="topic_new", request_id=uuid4(), expected_version=state.version
+        )
+    assert await service.get(state.conversation_id) == state
+    assert len(await repo.list_for_user("owner")) == 1
+    restored = ConversationService(repo, TopicAgent())
+    new = await restored.organize(
+        state.conversation_id, intent="topic_new", request_id=uuid4(), expected_version=state.version
+    )
+    assert new.story_card.event == "孙子考上大学"
+
+
+@pytest.mark.asyncio
+async def test_native_dify_ignores_saved_model_on_legacy_conversations():
+    repo = InMemoryConversationRepository()
+    service = ConversationService(repo, InterviewAgent(), user_models_enabled=False)
+    state = await service.create(uuid4(), user_id="owner", model_config_id="legacy")
+    saved = await repo.get(state.conversation_id)
+    assert "__model_config_id" not in service._context(saved)
+    shared = ConversationService(
+        repo, InterviewAgent(), user_models_enabled=False, system_model_config_id="shared"
+    )
+    assert shared._context(saved)["__model_config_id"] == "shared"
+
+
+@pytest.mark.asyncio
+async def test_independent_relation_overrides_ask_and_old_preferences():
+    from app.schemas.conversation import StoryPreferences
+    from app.services.conversation import content_constraints
+
+    class Agent(TopicAgent):
+        async def analyze_turn(self, answers, context, **kwargs):
+            result = await super().analyze_turn(answers, context, **kwargs)
+            return result.model_copy(update={
+                "topic_relation": "independent" if len(answers) > 1 else "none",
+                "next_action": "ask",
+                "writing_constraints": "不写人数，300 字左右，朴实真诚，可润色。",
+            })
+
+    agent = Agent()
+    service = ConversationService(InMemoryConversationRepository(), agent)
+    state = await service.create(uuid4())
+    for length, answer in [("300 字左右", "社区教舞"), ("800 字左右", "孙子考上大学")]:
+        state = await service.submit_turn(
+            state.conversation_id, answer=answer, expected_version=state.version, request_id=uuid4(),
+            preferences=StoryPreferences(style="温暖回忆", length=length, polish=False, address="您"),
+        )
+    assert state.messages[-1].topic_pending and agent.prompts == 1
+    assert state.story_card.event == "社区教舞"
+    assert agent.last_context["writing_constraints"] == "不写人数"
+    assert "800 字左右" in agent.last_context["user_preferences_json"]
+    assert content_constraints("300 字左右，朴实真诚，可润色。") == ""
+    assert content_constraints("不要写人数，改为初中同学") == "不要写人数，改为初中同学"
+
+
+@pytest.mark.asyncio
+async def test_card_does_not_repeat_two_previous_corrections():
+    first = "已改成初中同学了。"
+    second = "好的，人数已经从故事卡里去掉了。"
+
+    class Agent(InterviewAgent):
+        async def analyze_turn(self, answers, **kwargs):
+            result = await super().analyze_turn(answers, **kwargs)
+            return result.model_copy(update={
+                "interview_version": "3.4", "next_action": "respond",
+                "ready_to_generate": answers[-1] == "一起唱校歌。",
+                "correction_feedback": {"初中同学": first, "不写人数": second}.get(
+                    answers[-1], first + second
+                ),
+            })
+
+    service = ConversationService(InMemoryConversationRepository(), Agent())
+    state = await service.create(uuid4())
+    for answer, expected in [("初中同学", first), ("不写人数", second), ("一起唱校歌。", "故事卡")]:
+        state = await service.submit_turn(
+            state.conversation_id, answer=answer, expected_version=state.version, request_id=uuid4()
+        )
+        assert expected in state.message
+    assert first not in state.message and second not in state.message
+
+
+@pytest.mark.asyncio
+async def test_quiet_reply_is_not_replayed_and_review_can_end_pause():
+    class Agent(TopicAgent):
+        async def analyze_turn(self, answers, context, **kwargs):
+            result = await super().analyze_turn(answers, context, **kwargs)
+            return result.model_copy(update={
+                "response_mode": "pause", "reply": "好，先不聊这个。",
+                "next_action": "review" if answers[-1] == "就讲这么多吧" else "respond",
+            })
+
+    service = ConversationService(InMemoryConversationRepository(), Agent())
+    state = await service.create(uuid4())
+    replies = []
+    for answer in ["这件事我不想去回忆", "我现在开门还会往地上看一眼", "就讲这么多吧"]:
+        state = await service.submit_turn(
+            state.conversation_id, answer=answer, expected_version=state.version, request_id=uuid4()
+        )
+        replies.append(state.message)
+    assert len(set(replies)) == 3
+    assert state.ui_state == UIState.REVIEW

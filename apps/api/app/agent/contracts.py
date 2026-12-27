@@ -58,10 +58,12 @@ class MaterialAssessment(AgentContractModel):
 class AnalyzeTurnData(AgentContractModel):
     material_assessment: MaterialAssessment | None = None
     assessment_reason: str | None = Field(default=None, min_length=1, max_length=200)
+    topic_relation: Literal["related", "independent", "uncertain", "none"] | None = None
+    response_mode: Literal["normal", "skip_detail", "pause", "listen", "stop"] = "normal"
     correction_feedback: str = ""
     writing_constraints: str | None = None
     interview_version: Literal["3.4"] | None = None
-    next_action: Literal["ask", "respond", "clarify", "review", "safety"] | None = None
+    next_action: Literal["ask", "respond", "clarify", "review", "safety", "topic_switch"] | None = None
     facts: StoryCard
     missing_slots: list[QuestionSlot] = Field(default_factory=list)
     ready_to_generate: bool | None = None

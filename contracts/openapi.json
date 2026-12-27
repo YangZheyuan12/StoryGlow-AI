@@ -68,6 +68,9 @@
           "submit",
           "skip",
           "organize",
+          "topic_new",
+          "topic_keep",
+          "topic_merge",
           "edit_story_card",
           "confirm_story_card",
           "generate_draft",
@@ -396,6 +399,11 @@
             "minLength": 1,
             "title": "Text",
             "type": "string"
+          },
+          "topic_pending": {
+            "default": false,
+            "title": "Topic Pending",
+            "type": "boolean"
           },
           "writing_constraints": {
             "anyOf": [
@@ -1491,7 +1499,10 @@
               "organize",
               "continue_chat",
               "back_to_card",
-              "continue_editing"
+              "continue_editing",
+              "topic_new",
+              "topic_keep",
+              "topic_merge"
             ],
             "title": "Intent",
             "type": "string"
@@ -2202,6 +2213,10 @@
           },
           "length": {
             "enum": [
+              "无要求",
+              "100–200 字",
+              "200–400 字",
+              "400–800 字",
               "100 字以内",
               "150 字左右",
               "200 字以上",

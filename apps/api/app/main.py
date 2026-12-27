@@ -176,6 +176,7 @@ def create_app(
             reuse_analysis_question_for_custom_models=(
                 configured_settings.reuse_analysis_question_for_custom_models
             ),
+            user_models_enabled=False,
             system_model_config_id=(
                 SYSTEM_MODEL_CONFIG_ID if server_model_runtime is not None else None
             ),

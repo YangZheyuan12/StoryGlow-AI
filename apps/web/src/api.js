@@ -165,7 +165,7 @@ export async function interact(id, input) {
   const conversationPath = `${path}/${encodeURIComponent(id)}`
   const body = mutationBody(input)
   if (input.user_preferences && (input.input_type === 'text' ||
-      ['skip', 'continue_chat', 'organize', 'generate_draft', 'regenerate'].includes(input.command))) {
+      ['skip', 'continue_chat', 'organize', 'topic_keep', 'topic_new', 'topic_merge', 'generate_draft', 'regenerate'].includes(input.command))) {
     body.user_preferences = input.user_preferences
   }
   if (input.input_type === 'text') {
@@ -175,6 +175,9 @@ export async function interact(id, input) {
   switch (input.command) {
     case 'skip':
       return request(`${conversationPath}/skip`, 'POST', body)
+    case 'topic_keep':
+    case 'topic_new':
+    case 'topic_merge':
     case 'back_to_card':
     case 'continue_chat':
     case 'continue_editing':

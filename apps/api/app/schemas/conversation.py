@@ -39,6 +39,9 @@ class ActionType(StrEnum):
     SUBMIT = "submit"
     SKIP = "skip"
     ORGANIZE = "organize"
+    TOPIC_NEW = "topic_new"
+    TOPIC_KEEP = "topic_keep"
+    TOPIC_MERGE = "topic_merge"
     EDIT_STORY_CARD = "edit_story_card"
     CONFIRM_STORY_CARD = "confirm_story_card"
     GENERATE_DRAFT = "generate_draft"
@@ -49,7 +52,10 @@ class ActionType(StrEnum):
 
 
 ALLOWED_ACTIONS: dict[UIState, frozenset[ActionType]] = {
-    UIState.QUESTION: frozenset({ActionType.SUBMIT, ActionType.SKIP, ActionType.ORGANIZE}),
+    UIState.QUESTION: frozenset({
+        ActionType.SUBMIT, ActionType.SKIP, ActionType.ORGANIZE,
+        ActionType.TOPIC_NEW, ActionType.TOPIC_KEEP, ActionType.TOPIC_MERGE,
+    }),
     UIState.REVIEW: frozenset(
         {ActionType.SUBMIT, ActionType.EDIT_STORY_CARD, ActionType.CONFIRM_STORY_CARD}
     ),
@@ -119,6 +125,7 @@ class MessageRole(StrEnum):
 
 
 class ConversationMessage(ContractModel):
+    topic_pending: bool = Field(default=False, exclude_if=lambda value: not value)
     # None for older workflows. Stored in the existing message JSON.
     card_updates: int | None = Field(default=None, ge=0, le=3, exclude_if=lambda value: value is None)
     writing_constraints: str | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -215,7 +222,7 @@ class StoryPreferences(ContractModel):
     address: Literal["您", "阿姨", "昵称", "不用称呼"]
     nickname: str | None = Field(default=None, min_length=1, max_length=60)
     style: Literal["朴实真诚", "温暖回忆", "轻松幽默"]
-    length: Literal["100 字以内", "150 字左右", "200 字以上", "300 字左右", "500 字左右", "800 字左右"]
+    length: Literal["无要求", "100–200 字", "200–400 字", "400–800 字", "100 字以内", "150 字左右", "200 字以上", "300 字左右", "500 字左右", "800 字左右"]
     polish: bool = Field(strict=True)
 
     @model_validator(mode="after")
@@ -242,9 +249,10 @@ class SubmitTurnRequest(WritingRequest):
 
 
 class OrganizeConversationRequest(WritingRequest):
-    intent: Literal["organize", "continue_chat", "back_to_card", "continue_editing"] = (
-        "organize"
-    )
+    intent: Literal[
+        "organize", "continue_chat", "back_to_card", "continue_editing",
+        "topic_new", "topic_keep", "topic_merge",
+    ] = "organize"
 
 
 class SkipQuestionRequest(WritingRequest):

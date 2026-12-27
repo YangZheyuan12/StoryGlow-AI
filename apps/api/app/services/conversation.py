@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from asyncio import Lock
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
@@ -34,8 +35,23 @@ from app.services.repositories import (
     DuplicateRequestResult,
 )
 
+TOPIC_CHOICES = ("topic_new", "topic_keep", "topic_merge")
 DRAFT_MIN_CHARS = 500
 DRAFT_MAX_CHARS = 800
+
+
+def content_constraints(value: str | None) -> str | None:
+    """Discard standalone preference labels leaked by older analyzers, not editing instructions."""
+    if not value:
+        return value
+    label = r"(?:(?:100字以内|150字左右|200字以上|[358]00字左右)|朴实真诚|温暖回忆|轻松幽默|可润色|自动润色|不润色)"
+    parts = re.split(r"([，,；;。\n])", value)
+    for i in range(0, len(parts), 2):
+        if re.fullmatch(label, "".join(parts[i].split())):
+            parts[i] = ""
+            if i + 1 < len(parts):
+                parts[i + 1] = ""
+    return "".join(parts).strip(" ，,；;。\n")
 
 
 def count_draft_characters(content: str) -> int:
@@ -83,6 +99,7 @@ class ConversationService:
         separate_questions: bool = False,
         reuse_analysis_question_for_custom_models: bool = False,
         system_model_config_id: str | None = None,
+        user_models_enabled: bool = True,
     ) -> None:
         self._separate_questions = separate_questions
         self._reuse_analysis_question_for_custom_models = (
@@ -91,6 +108,7 @@ class ConversationService:
         self._repository = repository
         self._agent = agent
         self._system_model_config_id = system_model_config_id
+        self._user_models_enabled = user_models_enabled
         self._creation_requests: dict[str, str] = {}
         self._creation_lock = Lock()
         self._mutation_locks: dict[str, Lock] = {}
@@ -220,7 +238,27 @@ class ConversationService:
             ConversationMessage(role=MessageRole.USER, text=normalized_answer)
         )
         analysis = await self._analyze(conversation, preferences=preferences, intent="turn")
-        await self._advance_from_analysis(conversation, analysis, preferences=preferences)
+        independent = (
+            analysis.topic_relation == "independent" if analysis.topic_relation is not None
+            else analysis.next_action == "topic_switch"
+        )
+        if (independent and analysis.safety_flag == "safe" and analysis.next_action != "safety"
+                and analysis.response_mode == "normal" and conversation.story_card
+                and conversation.story_card.event.strip() not in ("", "待补充")):
+            # Keep the new turn out of answers until the user selects its destination.
+            conversation.answers.pop()
+            conversation.answer_slots.pop()
+            conversation.current_question = None
+            conversation.ui_state = UIState.QUESTION
+            conversation.message = (
+                analysis.reply if analysis.next_action == "topic_switch" and analysis.reply else
+                "您又提到了一段新的经历。您想怎么记录呢？"
+            )
+            conversation.messages.append(ConversationMessage(
+                role=MessageRole.GUIDE, text=conversation.message, topic_pending=True,
+            ))
+        else:
+            await self._advance_from_analysis(conversation, analysis, preferences=preferences)
 
         return await self._commit(
             conversation,
@@ -228,6 +266,55 @@ class ConversationService:
             action="submit_turn",
             user_input=normalized_answer,
         )
+
+    async def _resolve_topic(
+        self, conversation: Conversation, request_id: UUID, intent: str,
+        preferences: StoryPreferences | None,
+    ) -> ConversationResponse:
+        card = conversation.story_card
+        if not card or len(conversation.messages) < 2 or conversation.messages[-2].role != MessageRole.USER:
+            raise self._action_not_allowed(conversation, "没有可处理的新经历。")
+        # Work on the repository snapshot. A failed model call leaves the choice intact.
+        conversation.messages.pop()
+        seed = conversation.messages.pop()
+        if intent == "topic_keep":
+            analysis = AnalyzeTurnData(
+                facts=card, safety_flag="safe", interview_version="3.4",
+                next_action="ask", ready_to_generate=False,
+            )
+            await self._interview_turn(conversation, analysis, preferences, False, switching=True)
+            return await self._commit(conversation, request_id, action=intent)
+
+        target = conversation
+        if intent == "topic_new":
+            # Attribute pre-creation model runs to the existing conversation (DB foreign key).
+            # Only the new turn and user settings enter the new story's model context.
+            target = Conversation(
+                conversation_id=conversation.conversation_id, creation_request_id=str(uuid4()),
+                version=1, ui_state=UIState.QUESTION, message="", current_question=None,
+                user_id=conversation.user_id, profile=conversation.profile,
+                model_config_id=conversation.model_config_id,
+            )
+        else:
+            target.messages.append(ConversationMessage(
+                role=MessageRole.GUIDE, text="您选择把接下来这段经历和前面的故事放在一起写。"
+            ))
+        target.messages.append(seed)
+        target.answers.append(seed.text)
+        target.answer_slots.append(QuestionSlot.EVENT)
+        analysis = await self._analyze(target, preferences=preferences, intent=intent)
+        if analysis.safety_flag == "safe" and analysis.next_action in ("topic_switch", "ask", "review"):
+            analysis = analysis.model_copy(update={"next_action": "ask", "ready_to_generate": False})
+        await self._advance_from_analysis(target, analysis, preferences=preferences)
+        if target is conversation:
+            return await self._commit(conversation, request_id, action=intent)
+
+        target.conversation_id = f"c_{uuid4().hex}"
+        conversation.message = "刚才那段经历已另开故事。您可以在这里接着讲原来的故事。"
+        conversation.messages.append(ConversationMessage(
+            role=MessageRole.GUIDE, text=conversation.message, card_ready=False,
+        ))
+        return await self._commit(conversation, request_id, action=intent, child=target)
 
     @serialized_mutation
     async def skip_question(
@@ -279,6 +366,7 @@ class ConversationService:
         preferences: StoryPreferences | None = None,
     ) -> ConversationResponse:
         origins = {
+            **{choice: {UIState.QUESTION} for choice in TOPIC_CHOICES},
             "organize": {UIState.QUESTION},
             "continue_chat": {UIState.REVIEW},
             "back_to_card": {UIState.DRAFT},
@@ -289,9 +377,13 @@ class ConversationService:
             request_id=request_id,
             expected_version=expected_version,
             allowed_states=origins[intent],
+            resolving_topic=intent in TOPIC_CHOICES,
         )
         if cached is not None:
             return cached
+
+        if intent in TOPIC_CHOICES:
+            return await self._resolve_topic(conversation, request_id, intent, preferences)
 
         if intent == "continue_editing":
             if conversation.draft:
@@ -490,11 +582,14 @@ class ConversationService:
         }
         constraints = next((m.writing_constraints for m in reversed(conversation.messages)
                             if m.writing_constraints is not None), None)
+        constraints = content_constraints(constraints)
         if constraints:
             context["writing_constraints"] = constraints
         if preferences:
             context["user_preferences_json"] = preferences.model_dump_json(exclude_none=True)
-        model_config_id = self._system_model_config_id or conversation.model_config_id
+        model_config_id = self._system_model_config_id
+        if self._user_models_enabled and not model_config_id:
+            model_config_id = conversation.model_config_id
         if conversation.user_id and model_config_id:
             # DifyAgentGateway consumes and removes these internal fields before calling Dify.
             context["__model_user_id"] = conversation.user_id
@@ -549,7 +644,39 @@ class ConversationService:
         if analysis.safety_flag == "review":
             action = "safety"
         feedback = "" if resume or switching or action in ("safety", "clarify") else analysis.correction_feedback.strip()
-        constraints = None if resume or switching else analysis.writing_constraints
+        # A model may replay several old confirmations as one new prefix.
+        if feedback:
+            previous = [m.text for m in conversation.messages if m.role == MessageRole.GUIDE][-6:]
+            def sentences(value: str) -> list[str]:
+                return re.findall(r"[^。！？!?]+[。！？!?]*", value)
+
+            seen = {
+                "".join(c for c in part if c.isalnum())
+                for line in previous for part in sentences(line)
+            }
+            feedback = "".join(
+                part for part in sentences(feedback)
+                if "".join(c for c in part if c.isalnum()) not in seen
+            ).strip()
+        constraints = None if resume or switching else content_constraints(analysis.writing_constraints)
+        if action not in ("safety", "review") and analysis.response_mode in ("stop", "pause", "listen"):
+            # Readiness must not turn a request for quiet into a card or another prompt.
+            conversation.story_card = analysis.facts.model_copy(deep=True)
+            conversation.ui_state = UIState.QUESTION
+            conversation.current_question = None
+            conversation.message = feedback or analysis.reply or "好，我先不问了。"
+            recent_replies = [m.text for m in conversation.messages if m.role == MessageRole.GUIDE][-3:]
+            if not feedback and conversation.message in recent_replies:
+                conversation.message = next(line for line in (
+                    "嗯，我在听。", "好，您慢慢说。", "我听到了。", "嗯，咱们慢慢来。",
+                ) if line not in recent_replies)
+            conversation.messages.append(ConversationMessage(
+                role=MessageRole.GUIDE, text=conversation.message, card_ready=False,
+                writing_constraints=constraints,
+            ))
+            return
+        if analysis.response_mode == "skip_detail" and action != "safety":
+            analysis = analysis.model_copy(update={"ready_to_generate": False})
         # Remember that a card has been opened across reloads, without sending
         # UI metadata to the model. Resume starts a fresh reminder interval.
         last = next((m for m in reversed(conversation.messages)
@@ -561,8 +688,7 @@ class ConversationService:
             and not switching and last is None
         )
         if not resume and (action == "review" or first_ready):
-            review = analysis.model_copy(update={"reply": feedback + "故事卡已准备好。"})
-            self._move_to_review(conversation, analysis=review)
+            self._move_to_review(conversation, analysis=analysis, feedback=feedback)
             conversation.messages[-1].writing_constraints = constraints
             conversation.messages[-1].card_ready = True
             conversation.messages[-1].card_updates = 0
@@ -587,6 +713,8 @@ class ConversationService:
         conversation.ui_state = UIState.QUESTION
         conversation.current_question = None
         text = analysis.reply or "慢慢说，我在听。"
+        if analysis.correction_feedback and action == "respond" and not feedback:
+            text = text.removeprefix(analysis.correction_feedback).strip() or "好，我记下了。"
         if resume and action == "review":
             text = "好，接着聊。"
         recent = [m.text for m in conversation.messages if m.role == MessageRole.GUIDE][-4:]
@@ -608,6 +736,8 @@ class ConversationService:
                 context["writing_constraints"] = constraints
             if feedback:
                 context["correction_feedback"] = feedback
+            if analysis.response_mode == "skip_detail":
+                context["response_mode"] = "skip_detail"
             if analysis.material_assessment:
                 context["material_assessment_json"] = analysis.material_assessment.model_dump_json()
             try:
@@ -729,6 +859,7 @@ class ConversationService:
         if (
             self._separate_questions
             and self._reuse_analysis_question_for_custom_models
+            and self._user_models_enabled
             and conversation.model_config_id is not None
             and not resume
             and self._is_usable_follow_up(analysis.reply)
@@ -813,12 +944,24 @@ class ConversationService:
         *,
         analysis: AnalyzeTurnData,
         safety_review: bool = False,
+        feedback: str = "",
     ) -> None:
         conversation.story_card = analysis.facts.model_copy(deep=True)
         conversation.current_question = None
         conversation.ui_state = UIState.REVIEW
         if safety_review:
             conversation.message = "这段内容需要您特别核对，请确认故事卡中没有不适合公开的信息。"
+        elif (analysis.interview_version == "3.4" and analysis.next_action == "review"
+              and conversation.messages and conversation.messages[-1].role == MessageRole.USER):
+            conversation.message = feedback + (
+                "好的，您可以先看看故事卡，核对一下细节。确认后，我会按您说的要求来写。"
+            )
+        elif analysis.interview_version == "3.4":
+            conversation.message = feedback + (
+                "这些细节已经很充分了，可以写成一个完整的故事。您可以先看看故事卡，核对一下细节。"
+                if analysis.ready_to_generate
+                else "我把您讲的内容整理成了故事卡。您可以先看看，有没有想修改或补充的地方。"
+            )
         else:
             conversation.message = (
                 (analysis.reply if analysis.ready_to_generate or analysis.next_action == "review" else None)
@@ -836,6 +979,7 @@ class ConversationService:
         request_id: UUID,
         expected_version: int,
         allowed_states: set[UIState],
+        resolving_topic: bool = False,
     ) -> tuple[Conversation, ConversationResponse | None]:
         conversation = await self._require_conversation(conversation_id)
         cached = conversation.processed_requests.get(str(request_id))
@@ -851,6 +995,11 @@ class ConversationService:
                     "current_version": conversation.version,
                 },
             )
+        pending = bool(conversation.messages and conversation.messages[-1].topic_pending)
+        if pending != resolving_topic:
+            raise self._action_not_allowed(
+                conversation, "请先选择这段经历怎么记录。" if pending else "当前没有待选择的话题。"
+            )
         if conversation.ui_state not in allowed_states:
             raise self._action_not_allowed(conversation, "当前步骤不允许执行此操作。")
         return conversation, None
@@ -862,9 +1011,10 @@ class ConversationService:
         *,
         action: str,
         user_input: str | None = None,
+        child: Conversation | None = None,
     ) -> ConversationResponse:
         conversation.version += 1
-        response = self._to_response(conversation)
+        response = self._to_response(child or conversation)
         conversation.processed_requests[str(request_id)] = response.model_copy(deep=True)
         interaction = self._interaction_record(
             conversation,
@@ -874,7 +1024,14 @@ class ConversationService:
             user_input=user_input,
         )
         try:
-            await self._repository.save(conversation, interaction)
+            if child:
+                first = self._interaction_record(
+                    child, request_id=UUID(child.creation_request_id), action="create",
+                    response=response, user_input=child.answers[0],
+                )
+                await self._repository.save(conversation, interaction, fork=(child, first))
+            else:
+                await self._repository.save(conversation, interaction)
         except DuplicateRequestResult as exc:
             return exc.response.model_copy(deep=True)
         except ConcurrentUpdateError as exc:
@@ -974,6 +1131,12 @@ class ConversationService:
 
     @staticmethod
     def _available_actions(conversation: Conversation) -> list[AvailableAction]:
+        if conversation.messages and conversation.messages[-1].topic_pending:
+            return [
+                AvailableAction(type=ActionType.TOPIC_NEW, label="另开一个故事"),
+                AvailableAction(type=ActionType.TOPIC_KEEP, label="继续讲原来的故事"),
+                AvailableAction(type=ActionType.TOPIC_MERGE, label="放在一起写"),
+            ]
         if conversation.ui_state is UIState.QUESTION:
             actions = [
                 AvailableAction(type=ActionType.SUBMIT, label="提交"),

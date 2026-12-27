@@ -67,7 +67,7 @@ function snapshot(session) {
 export function createMockConversation(profile, photo = false) {
   const id = createId()
   const hobby = profile?.hobbies?.[0]
-  const opening = photo ? '看着这张照片，您最先想起了当时的哪件事？' : hobby ? `您可以讲一件和「${hobby}」有关的事，也可以讲别的经历。` : questions.event
+  const opening = photo ? '看着这张照片，您最先想起了当时的哪件事？' : hobby ? `您好，今天想聊聊“${hobby}”吗？也可以聊点别的，您慢慢讲。` : '您好，今天想跟我聊点什么？最近的一件小事，或是一直记在心里的往事，都可以慢慢讲。'
   const session = {
     id,
     version: 1,

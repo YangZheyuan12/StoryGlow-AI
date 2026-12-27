@@ -28,7 +28,10 @@ class ConversationRepository(Protocol):
 
     async def get(self, conversation_id: str) -> Conversation | None: ...
 
-    async def save(self, conversation: Conversation, interaction: InteractionRecord) -> None: ...
+    async def save(
+        self, conversation: Conversation, interaction: InteractionRecord, *,
+        fork: tuple[Conversation, InteractionRecord] | None = None,
+    ) -> None: ...
 
     async def list_for_user(self, user_id: str) -> list[Conversation]: ...
 
@@ -70,7 +73,10 @@ class InMemoryConversationRepository:
             conversation = self._items.get(conversation_id)
             return deepcopy(conversation) if conversation is not None else None
 
-    async def save(self, conversation: Conversation, interaction: InteractionRecord) -> None:
+    async def save(
+        self, conversation: Conversation, interaction: InteractionRecord, *,
+        fork: tuple[Conversation, InteractionRecord] | None = None,
+    ) -> None:
         async with self._lock:
             if conversation.conversation_id not in self._items:
                 raise ValueError("conversation does not exist")
@@ -80,6 +86,15 @@ class InMemoryConversationRepository:
                 raise DuplicateRequestResult(cached.model_copy(deep=True))
             if current.version != conversation.version - 1:
                 raise ConcurrentUpdateError(current.version)
+            if fork:
+                child, first = fork
+                if (child.conversation_id in self._items
+                        or child.creation_request_id in self._creation_requests):
+                    raise ValueError("duplicate story")
+                child.created_at = child.updated_at = datetime.now(UTC)
+                self._items[child.conversation_id] = deepcopy(child)
+                self._creation_requests[child.creation_request_id] = child.conversation_id
+                self._interactions[child.conversation_id] = [deepcopy(first)]
             conversation.updated_at = datetime.now(UTC)
             self._items[conversation.conversation_id] = deepcopy(conversation)
             self._interactions[conversation.conversation_id].append(deepcopy(interaction))
