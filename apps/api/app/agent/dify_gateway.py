@@ -21,7 +21,7 @@ from app.agent.contracts import (
 from app.agent.dify_client import DifyClient
 from app.agent.errors import AgentGatewayError, DifyOutputError
 from app.agent.run_recorder import WorkflowRunRecorder, WorkflowRunStatus
-from app.agent.usage import CallUsage, UsageLog
+from app.agent.usage import CallUsage, UsageLog, logger
 from app.schemas import Draft, Question, QuestionSlot, StoryCard, UserProfile
 
 OutputModel = TypeVar("OutputModel", bound=BaseModel)
@@ -267,7 +267,7 @@ class DifyAgentGateway:
                 and not await self._proxy_succeeded(token)
             ):
                 raise DifyOutputError("proxy_unused", "Workflow did not use selected model")
-            if task == WorkflowTask.COMPOSE_QUESTION and raw_output.get("ok") is True:
+            if raw_output.get("ok") is True:
                 raw_output.setdefault("error", None)
             envelope = AgentOutputEnvelope.model_validate(raw_output)
             if envelope.task is not task:
@@ -286,6 +286,18 @@ class DifyAgentGateway:
                 verification = data.status.value
         except ValidationError as exc:
             status = "output_invalid"
+            validation_errors = [
+                {
+                    "loc": ".".join(str(part) for part in item["loc"]),
+                    "type": item["type"],
+                }
+                for item in exc.errors(include_url=False, include_input=False)
+            ]
+            logger.warning(
+                "Dify output validation failed task=%s errors=%s",
+                task.value,
+                validation_errors,
+            )
             error = DifyOutputError("output_invalid", "Dify output failed schema validation")
             await self._finish(run_id, started, WorkflowRunStatus.FAILED, error.code)
             raise error from exc

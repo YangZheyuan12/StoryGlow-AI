@@ -50,7 +50,7 @@ def main(**kwargs):
     return code_node("组装模型请求", bindings, script, result="string")
 
 
-def convert(app):
+def convert(app, *, proxy_url=None):
     workflow = app["workflow"]
     graph = workflow["graph"]
     nodes = {n["id"]: n for n in graph["nodes"]}
@@ -66,6 +66,10 @@ def convert(app):
     base = yaml.safe_load(TEMPLATE.read_bytes())["workflow"]
     env = base["environment_variables"][0]
     env["id"] = str(uuid4())
+    if proxy_url is not None:
+        if not proxy_url.startswith("https://"):
+            raise ValueError("The model proxy URL must use HTTPS")
+        env["value"] = proxy_url
     workflow.setdefault("environment_variables", []).append(env)
     examples = {n["data"]["type"]: n["data"] for n in base["graph"]["nodes"]}
     edges = graph["edges"]
@@ -104,13 +108,32 @@ def convert(app):
         route, native, prepare, http, extract, merge = [
             k + "-" + suffix for suffix in ("route", "native", "prepare", "http", "extract", "merge")
         ]
+        token = TOKEN + "_" + k if k in EXTRA else TOKEN
         branch = deepcopy(examples["if-else"])
         branch["title"] = data["title"] + " · 模型选择"
+        branch["desc"] = "仅使用后端签发的一次性令牌调用服务器模型代理。"
+        branch["_targetBranches"] = [
+            {"id": "true", "name": "服务器模型代理"},
+            {"id": "false", "name": "缺少代理令牌"},
+        ]
+        for case in branch["cases"]:
+            for condition in case["conditions"]:
+                condition["variable_selector"] = ["start", token]
         place(route, branch)
-        place(native, data, 330, 200)
+        # Dify validates every LLM node before a workflow starts, including nodes on
+        # branches that will not run. Keeping the original provider node as a fallback
+        # therefore makes the proxy workflow unusable when that Dify-side model is not
+        # configured. Preserve the branch shape, but fail explicitly without an LLM.
+        place(native, code_node(
+            data["title"] + " · 缺少代理令牌",
+            {},
+            """def main():
+    raise ValueError('model_proxy_token is required')
+""",
+            structured_output="object",
+        ), 330, 200)
         place(prepare, request_node(data), 330, -100)
         req = deepcopy(examples["http-request"])
-        token = TOKEN + "_" + k if k in EXTRA else TOKEN
         req["headers"] = "Content-Type:application/json\nAuthorization:Bearer {{#start." + token + "#}}"
         req["body"]["data"][0]["value"] = "{{#" + prepare + ".result#}}"
         place(http, req, 640, -100)
@@ -136,6 +159,12 @@ def main(raw):
     result = json.loads(raw)
     if not isinstance(result, dict):
         raise ValueError('Expected JSON object')
+    # StoryGlow's gateway requires a nullable top-level error field on every
+    # successful envelope. Some OpenAI-compatible models omit optional null
+    # properties even when the JSON Schema contains them, so normalize the
+    # envelope before any downstream workflow node consumes it.
+    if result.get('ok') is True:
+        result.setdefault('error', None)
     return dict(text=json.dumps(result, ensure_ascii=False), structured_output=result)
 """, text="string", structured_output="object"), 1540)
         link(route, prepare, "true")
@@ -147,18 +176,36 @@ def main(raw):
         link(native_result, merge)
         link(merge, k)
     graph["nodes"] = list(nodes.values())
-    app["app"]["name"] += " · 网页切换模型"
+    app["dependencies"] = [
+        dependency
+        for dependency in app.get("dependencies", [])
+        if not dependency.get("value", {})
+        .get("marketplace_plugin_unique_identifier", "")
+        .startswith("langgenius/deepseek:")
+    ]
+    app["app"]["name"] = re.sub(r"\s*·\s*DeepSeek\s*$", "", app["app"]["name"])
+    app["app"]["name"] += " · 服务器模型代理版 R3（无 Dify 模型节点）"
+    description = re.sub(
+        r"配套 V[\d.]+ 后端",
+        "配套当前 StoryGlow 后端",
+        app["app"].get("description", ""),
+    )
+    app["app"]["description"] = (
+        description.rstrip("。") + "；模型调用统一经过 StoryGlow 服务器代理。"
+    )
+    if isinstance(app.get("site"), dict):
+        app["site"]["title"] = app["app"]["name"]
     return app
 
 
-def build(source, dest):
+def build(source, dest, *, proxy_url=None):
     if source.resolve() == dest.resolve():
         raise ValueError("Choose a separate output file")
     with zipfile.ZipFile(source) as z:
         if set(z.namelist()) != {"manifest.yaml", "app.yaml"}:
             raise ValueError("Expected a single V3 application without additional assets")
         manifest = yaml.safe_load(z.read("manifest.yaml"))
-        app = convert(yaml.safe_load(z.read("app.yaml")))
+        app = convert(yaml.safe_load(z.read("app.yaml")), proxy_url=proxy_url)
     raw = yaml.safe_dump(app, allow_unicode=True, sort_keys=False).encode()
     manifest["apps"][0].update(size=len(raw), sha256=hashlib.sha256(raw).hexdigest())
     with zipfile.ZipFile(dest, "x", zipfile.ZIP_DEFLATED) as z:
@@ -170,5 +217,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path)
     parser.add_argument("dest", type=Path)
+    parser.add_argument(
+        "--proxy-url",
+        help="Preconfigure the public HTTPS StoryGlow model proxy endpoint",
+    )
     args = parser.parse_args()
-    build(args.source, args.dest)
+    build(args.source, args.dest, proxy_url=args.proxy_url)

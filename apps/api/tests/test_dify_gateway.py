@@ -95,6 +95,42 @@ async def test_gateway_validates_structured_output_and_records_success() -> None
 
 
 @pytest.mark.asyncio
+async def test_gateway_accepts_success_without_nullable_error_field() -> None:
+    async def handler(_: httpx.Request) -> httpx.Response:
+        result = envelope(
+            WorkflowTask.ANALYZE_TURN,
+            {
+                "facts": {
+                    "title": "今天晒太阳",
+                    "time": "今天",
+                    "event": "晒太阳",
+                },
+                "missing_slots": ["place"],
+                "safety_flag": "safe",
+                "ready_to_generate": False,
+                "reply": "晒太阳这件事，听着就挺舒服的。",
+            },
+        )
+        result.pop("error")
+        return dify_response(result)
+
+    recorder = InMemoryWorkflowRunRecorder()
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(handler), base_url="https://dify.test/v1/"
+    ) as http_client:
+        gateway = DifyAgentGateway(make_client(http_client), recorder)
+        result = await gateway.analyze_turn(
+            ["今天我去晒太阳"],
+            answer_slots=["event"],
+            conversation_id="c_test",
+        )
+
+    assert result.facts.title == "今天晒太阳"
+    run = next(iter(recorder.runs.values()))
+    assert run.status is WorkflowRunStatus.SUCCEEDED
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("empty_title", [None, "", "   "])
 async def test_gateway_fills_missing_story_title_from_event(empty_title: object) -> None:
     async def handler(_: httpx.Request) -> httpx.Response:
